@@ -350,6 +350,9 @@ class GraphSpec:
     legend_title: str = ''
     legend_frame: bool = prism.LEGEND_FRAME
     legend_ncol: int = 1
+    # 그래프 위 / 오른쪽 legend: its own band beside the plot area, % of the figure
+    # height (위) or width (오른쪽); 0 = 자동 (위: as tall as its lines, 오른쪽: 30 %)
+    legend_space: int = 0
     font_family: str = ''  # '' = default sans-serif (with Korean fallback)
     title_font: Font = field(default_factory=lambda: Font(prism.TITLE_PT, True))
     label_font: Font = field(default_factory=lambda: Font(prism.LABEL_PT))
@@ -1147,6 +1150,53 @@ def _tick_fonts(ax, spec: GraphSpec):
             t.label1.update_from(ticks[0].label1)
 
 
+LEGEND_RIGHT_AUTO = 30  # % of the figure width for a 그래프 오른쪽 legend on 자동
+
+
+def _legend_band(fig, ax, spec, labels, prop) -> list:
+    """A 그래프 위 / 오른쪽 legend gets a band of its own (owner request
+    2026-12-01, v0.77): the names wrap to the band, and with the automatic
+    layout the plot area keeps the rest, so long names never squeeze the axes
+    (they made the x axis a stub in the FRAP graph).  Returns the wrapped labels."""
+    from matplotlib.font_manager import FontProperties
+
+    from . import plot_text
+
+    fp = FontProperties(**{k: v for k, v in prop.items() if k in ('size', 'weight', 'style', 'family')})
+    pt = fp.get_size_in_points()
+    px = fig.dpi / 72
+    handle = (2.0 + 0.4 + 0.8) * pt * px  # handle length + text pad + border, in font sizes
+    ncol = max(1, spec.legend_ncol)
+    fw, fh = fig.bbox.width, fig.bbox.height
+    right = spec.legend_loc == 'right'
+    if right:
+        frac = (spec.legend_space or LEGEND_RIGHT_AUTO) / 100
+        room = fw * frac / ncol - handle - 6 * px
+    else:
+        room = fw * 0.92 / ncol - handle - 6 * px
+    labels = [plot_text.wrap(lab, max(room, 3 * pt * px), fig, fp) for lab in labels]
+    if not spec.plot_auto:
+        return labels  # placed by hand: no band, the plot stays where it was put
+    if right:
+        gs = fig.add_gridspec(1, 2, width_ratios=[1 - frac, frac], wspace=0)
+        ax.set_subplotspec(gs[0, 0])
+    else:
+        if spec.legend_space:
+            frac = spec.legend_space / 100
+        else:
+            rows = [labels[i:i + ncol] for i in range(0, len(labels), ncol)]
+            lines = sum(max(lab.count('\n') + 1 for lab in r) for r in rows) + (1 if spec.legend_title else 0)
+            frac = (lines * pt * 1.3 + 2 * pt) * px / max(fh, 1)
+        frac = min(max(frac, 0.04), 0.6)
+        gs = fig.add_gridspec(2, 1, height_ratios=[frac, 1 - frac], hspace=0)
+        ax.set_subplotspec(gs[1, 0])
+    band = fig.add_subplot(gs[0, 1] if right else gs[0, 0])
+    band.set_axis_off()
+    band.set_gid('legend-band')
+    band.set_navigate(False)
+    return labels
+
+
 def draw(fig, spec: GraphSpec, tables) -> dict:
     """Draw the graph on a matplotlib Figure; returns the artists the window
     lets the user drag or edit: {'ax', 'legend', 'texts', 'title', 'xlabel', 'ylabel'}."""
@@ -1251,13 +1301,16 @@ def draw(fig, spec: GraphSpec, tables) -> dict:
                       bbox_transform=ax.transAxes)
         else:
             kw.update(loc=loc if loc in LEGEND_LOCS else 'best')
-        legend = ax.legend([h for h, _ in handles], [lab for _, lab in handles], **kw)
+        labels = [lab for _, lab in handles]
+        if loc in ('above', 'right'):
+            labels = _legend_band(fig, ax, spec, labels, prop)
+        legend = ax.legend([h for h, _ in handles], labels, **kw)
         for txt in legend.get_texts():
             txt.set_color(lf.color)
         if legend.get_title() is not None:
             legend.get_title().set_color(lf.color)
-        if loc == 'custom' or not spec.plot_auto:
-            legend.set_in_layout(False)
+        if loc in ('custom', 'above', 'right') or not spec.plot_auto:
+            legend.set_in_layout(False)  # above / right: the band keeps its room
     texts = []
     for tb in spec.texts:
         d = _font(Font(tb.size, tb.bold, tb.italic, tb.color), spec.font_family)

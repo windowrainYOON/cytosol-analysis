@@ -21,7 +21,7 @@ owner writes in Korean, so reply in Korean.
 - `docs/ko/`, `docs/en/`: user manuals, one file per feature (01–13), same
   structure in both languages.
 
-## Window structure (v0.76.2)
+## Window structure (v0.77.0)
 
 - **Regions** (owner request 2026-11-04, v0.58, after mockups; replaces the
   v0.52 RegionLayout shade): the sidebar is the window's own, lowest layer
@@ -482,6 +482,7 @@ keep each button's signals: `scripts/signal_map.py snap` before / after +
 | `mina_panel.py` | 미토 형태 (MiNA) tab on mitoROI fragments |
 | `canvas_views.py`, `gl3d.py`, `vol3d.py` | Canvas view icons: section view, GPU 3D projection (OpenGL, CPU fallback), volume pre-render cache |
 | `table_import.py`, `table_import_page.py` | Graph window 파일 불러오기: CSV / Excel tables, column roles, groups |
+| `plot_text.py` | Legend label wrapping to a fixed width (FRAP figures, graph legend bands) |
 | `ruler.py` | 자 on the canvas: `RulerItem` (screen-pixel ticks every 1 µm, length label), `ticks`, `label` |
 | `app.py` | `MainWindow`, `Canvas`, menus, loading (`import_paths`, `add_files`, `_attach_file`), projects |
 
@@ -645,5 +646,6 @@ not affected.
 | dev branch | 0.76.0 | Owner approval (2026-11-25 15:06, "제대로 했어. 이제 개발하고, 파이프라인도 바뀐 방식에 맞춰 새로 만들어줘 … 기존 파이프라인으로 분석한거랑 같게 나오는지"; design v4 + mockups in `/mnt/project-files/pipeline/v4/`): pipeline around named ROIs (검출 → ROI 연산 → ROI 필터 → ROI 추적 → 측정 (형태 / 신호 강도 / 관계) → 측정값 연산), free order checked by names, English default names with kind chips, editors input → 할 일 → 세부 → 결과 이름, titles = features, columns `측정 이름 › 채널 파라미터`, graph window 파이프라인 결과 with column sets, `.cypipe` VERSION 3, old pipelines converted on open (shown, undoable), 11 presets rebuilt (same tables as v2 on synthetic images); docs 24 |
 | dev branch | 0.76.1 | Fixes after the Mac mini real-image comparison of v0.76.0 vs v0.75.3 (PRD 24h CZI × 4 presets, 261118 T001P01 × 2: every measured value equal, Coloc 2 differs only in the random Costes shuffle): 측정 · 관계 Coloc 2 table filled from `ColocRecord.row()` (AttributeError, 0 rows) and 등거리 띠 table from the bands tab's rows (0 rows), tab values as `측정 이름 › 열` (`pipeline_roi._tab_row`); track tables name the ROI in `roi` like every other table (was `object`); self-test checks both tables |
 | dev branch | 0.76.2 | Design-system check before the build: pipeline preview box shows the `ui.empty.EmptyState` (no ROIs yet / missing ROI) instead of an empty grey area; ROI 필터 condition rows read item · op · value leading with the remove button at the row end |
+| dev branch | 0.77.0 | Owner request (2026-12-01, FRAP x axis a stub next to a long legend name, "범주가 들어가는 공간을 따로 고정해주고, 그래프 들어가는 공간도 고정", user-resizable in FRAP and the graph window): legend and plot get spaces of their own: live box (FRAP, line profile) legend column beside the plot (`ui.legend.PlotSplitter`, white divider dragged = widths; `PlotGrip` at the box top dragged = plot height 110–520, double-click = 150; `layout/live_legend_w`, `layout/live_plot_h`), FRAP live plot without an in-plot legend (`frap.legend_entries`, `FrapPanel.legend`), saved FRAP figures wrap long legend names (`plot_text.wrap`); graph window 그래프 위 / 오른쪽 legends in a gridspec band of their own (`graph._legend_band`, `GraphSpec.legend_space` %, 0 = 자동: lines above / 30 % right; names wrap to it, legend out of the layout), 모양 › 범례 › 범례 칸 크기; plot area still dragged / resized by hand |
 | dev branch | 0.73.1 | Pipeline fix: the result folder's `summary.json` / `README.txt` are written again after the last stage, so `status` reads `done` (it stayed `running` because the export stage wrote them first) |
 | #50 (main) | 0.53.0 (main) | 핵 다시 찾기: nuclei re-detected inside the (edited) cell ROIs, cells untouched, one nucleus per cell, each cell its own threshold (자동 = own LUT stretch + Otsu over the cell and a 2 µm ring, or a manual value per cell, live), noise in nucleus-free cells dropped (`cellroi.cell_nucleus`, `CellRois.redetect_nucleus`, `nuc_thr` saved in projects); PRD 24h ref-cell nucleus IoU 0.969 |

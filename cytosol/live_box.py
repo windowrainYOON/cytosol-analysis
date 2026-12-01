@@ -32,7 +32,19 @@ TITLES = {'roi_tab': '세포질 ROI · 현재 이미지', 'particle_tab': '입�
           'mito_tab': 'mitoROI · 현재 이미지', 'mina_tab': '미토 형태 (MiNA) · 현재 이미지',
           'cyto_track_tab': '세포질 강도 추적 · 현재 이미지'}
 BORROWED = {'frap_tab': 'frap_panel', 'profile_tab': 'profile_panel', 'coloc_tab': 'coloc_panel'}
-from .ui.legend import PLOT_H, PlotLegend  # noqa: E402,F401  (component library)
+from .ui.legend import (  # noqa: E402,F401  (component library)
+    LEGEND_W,
+    LEGEND_W_MAX,
+    LEGEND_W_MIN,
+    PLOT_H,
+    PLOT_H_MAX,
+    PLOT_H_MIN,
+    PlotGrip,
+    PlotLegend,
+    PlotSplitter,
+)
+
+LEGEND_TABS = ('profile_tab', 'frap_tab')  # tabs whose plot gets the legend column
 
 
 def _fmt(v) -> str:
@@ -63,6 +75,13 @@ class LiveBox(QGroupBox):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 10)
         lay.setSpacing(6)
+        # drag the grip at the top edge up / down: the plot (and legend) taller / shorter (v0.77)
+        self.plot_h = self._remembered('live_plot_h', PLOT_H, PLOT_H_MIN, PLOT_H_MAX)
+        self.grip = PlotGrip()
+        self.grip.dragged.connect(lambda dy: self.set_plot_height(self.plot_h - dy))
+        self.grip.released.connect(self._save_sizes)
+        self.grip.reset.connect(lambda: (self.set_plot_height(PLOT_H), self._save_sizes()))
+        lay.addWidget(self.grip)
         head = QHBoxLayout()
         self.title = QLabel()
         theme.text_style(self.title, 'headline')
@@ -85,14 +104,24 @@ class LiveBox(QGroupBox):
         self.grid.setHorizontalSpacing(18)
         self.grid.setVerticalSpacing(2)
         bl.addWidget(self.grid_w)
+        # legend | plot: two fixed spaces side by side (owner request 2026-12-01, v0.77);
+        # the divider between them is dragged to give one more room, the width is remembered
+        self.split = PlotSplitter()
         self.legend = PlotLegend()
+        self.legend.setMinimumWidth(LEGEND_W_MIN)
+        self.legend.setMaximumWidth(LEGEND_W_MAX)
         self.legend.setVisible(False)
-        bl.addWidget(self.legend)
+        self.split.addWidget(self.legend)
         self.note = theme.StatusLabel('')
         self.plots = QStackedWidget()
-        self.plots.setFixedHeight(PLOT_H)
         self.plots.setMinimumWidth(260)
-        bl.addWidget(self.plots, 1)
+        self.split.addWidget(self.plots)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.legend_w = self._remembered('live_legend_w', LEGEND_W, LEGEND_W_MIN, LEGEND_W_MAX)
+        self.split.splitterMoved.connect(self._legend_moved)
+        bl.addWidget(self.split, 1)
+        self.set_plot_height(self.plot_h)
         lay.addWidget(self.body)
         lay.addWidget(self.note)
         # a tab's own controls under its plot (라인 프로파일: width, clear, 내보내기…)
@@ -113,7 +142,7 @@ class LiveBox(QGroupBox):
 
             fig = Figure(figsize=(3, 1.5), dpi=100, layout='constrained')
             cv = FigureCanvasQTAgg(fig)
-            cv.setMinimumHeight(PLOT_H - 10)
+            cv.setMinimumHeight(PLOT_H_MIN - 10)
             self._own[tab] = (cv, fig)
             self.plots.addWidget(cv)
             self._pages[tab] = cv
@@ -127,7 +156,7 @@ class LiveBox(QGroupBox):
         cv = getattr(panel, 'plot', None)
         if cv is None:
             return None
-        cv.setMinimumHeight(PLOT_H - 10)
+        cv.setMinimumHeight(PLOT_H_MIN - 10)
         self.plots.addWidget(cv)
         self._pages[tab] = cv
         return cv
@@ -136,6 +165,42 @@ class LiveBox(QGroupBox):
         """Move the tab plots here once (the inspector keeps settings only)."""
         for tab in BORROWED:
             self._borrow(tab)
+
+    # ---- sizes the user drags ----------------------------------------------------
+
+    @staticmethod
+    def _remembered(key, default, lo, hi):
+        try:
+            from .settings import view_settings
+            v = view_settings.layout_int(key, default)
+        except Exception:  # noqa: BLE001
+            v = default
+        return int(min(max(v, lo), hi))
+
+    def set_plot_height(self, h):
+        """Height of the live plot and its legend (the grip above the box)."""
+        self.plot_h = int(min(max(h, PLOT_H_MIN), PLOT_H_MAX))
+        self.plots.setFixedHeight(self.plot_h)
+        self.legend.setFixedHeight(self.plot_h)
+
+    def set_legend_width(self, w):
+        self.legend_w = int(min(max(w, LEGEND_W_MIN), LEGEND_W_MAX))
+        if self.legend.isVisibleTo(self):
+            total = sum(self.split.sizes()) or (self.legend_w + 400)
+            self.split.setSizes([self.legend_w, max(1, total - self.legend_w)])
+
+    def _legend_moved(self, *_):
+        if self.legend.isVisibleTo(self):
+            self.legend_w = self.split.sizes()[0]
+            self._save_sizes()
+
+    def _save_sizes(self):
+        try:
+            from .settings import view_settings
+            view_settings.set_layout_int('live_plot_h', self.plot_h)
+            view_settings.set_layout_int('live_legend_w', self.legend_w)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- state ------------------------------------------------------------------
 
@@ -211,20 +276,20 @@ class LiveBox(QGroupBox):
         self.setVisible(True)
 
     def _legend_for(self, tab):
-        """라인 프로파일: no number tiles, the legend in their place (same width),
-        joined to the plot without a gap, so the plot keeps its size."""
-        bl = self.body.layout()
-        if tab != 'profile_tab':
+        """라인 프로파일 and FRAP: the legend in its own column beside the plot
+        (no legend inside the plot), so long names never take the plot's room.
+        라인 프로파일 shows no number tiles (the legend takes their place)."""
+        if tab not in LEGEND_TABS:
             self.legend.setVisible(False)
             self.grid_w.setVisible(True)
-            bl.setSpacing(16)
             return
-        w = self.grid_w.sizeHint().width()
-        self.grid_w.setVisible(False)
-        bl.setSpacing(0)
-        self.legend.setFixedWidth(max(80, w + 16))
-        self.legend.set_entries(self.win.profile_panel.legend())
+        self.grid_w.setVisible(tab != 'profile_tab')
+        panel = self.win.profile_panel if tab == 'profile_tab' else self.win.frap_panel
+        self.legend.set_entries(panel.legend())
+        shown = self.legend.isVisibleTo(self)
         self.legend.setVisible(True)
+        if not shown:
+            self.set_legend_width(self.legend_w)
 
     def values(self) -> dict:
         return {k: v for k, v, _d in self.tiles}

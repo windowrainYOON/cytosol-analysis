@@ -124,6 +124,16 @@ class ViewSettings:
         self._store().setValue('layout/left_width', int(left))
         self._store().setValue('layout/right_width', int(right))
 
+    def layout_int(self, key: str, default: int) -> int:
+        """A remembered size (layout/<key>), e.g. the live plot height."""
+        try:
+            return int(self._store().value(f'layout/{key}', default))
+        except (TypeError, ValueError):
+            return default
+
+    def set_layout_int(self, key: str, v: int):
+        self._store().setValue(f'layout/{key}', int(v))
+
     def recent(self) -> list[str]:
         v = self._store().value('recent_projects', [])
         if isinstance(v, str):

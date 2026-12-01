@@ -118,6 +118,13 @@ open circle, …) with error bars, the fitted curve as a black line, the legend
 above the plot, and no grid or top / right axes. (With normalization off
 the pre-bleach frames are shown too, with a dashed line at the bleach.)
 
+In the live box under the canvas the legend has **a column of its own** to the left
+of the plot. Long image names wrap inside it, so they never shrink the plot (the
+time axis). Drag the bar between the legend and the plot to change their widths,
+and the grip at the top of the box up / down to change the plot height
+(double-click = default height; both are remembered). Saved figures wrap long
+legend names too.
+
 The FRAP numbers are shown under the graph.
 
 ## FRAP numbers

@@ -124,7 +124,9 @@ objects you select, move and resize.
   scale (×). While automatic, the fields show the values in use. A unit is added to the name in
   brackets (`Time` + `min` → `Time (min)`); a new scale also converts a range set by hand.
 - **제목** (title) text and font; **범례** (legend): shown, position (automatic, above, right,
-  inside corners, placed by hand), title, columns, frame, font, extra entries (name, colour,
+  inside corners, placed by hand), title, columns, **범례 칸 크기** (legend space: the band an
+  above / right legend uses, % of the figure; automatic = as tall as its lines above, 30 % to
+  the right; long names wrap inside it, so the plot area never shrinks), frame, font, extra entries (name, colour,
   marker); rename entries by double-clicking them in the legend.
 - **글꼴** (fonts): family (empty = default with Korean fallback), axis label size / bold, tick
   label size, text and axis colour. **그림** (figure): width × height (in), dpi, background,

@@ -279,6 +279,7 @@ class FrapPanel(QWidget):
         pl.addWidget(self._group_pick)
         self.fig = Figure(figsize=(4, 3), dpi=100, layout='constrained')
         self.ax = self.fig.add_subplot(111)
+        self._legend = []
         self.plot = FigureCanvasQTAgg(self.fig)
         self.plot.setMinimumHeight(260)
         pl.addWidget(self.plot, 1)
@@ -511,7 +512,21 @@ class FrapPanel(QWidget):
         if self.item is not None and self.curve is None:
             self.refresh()
 
+    def legend(self):
+        """[(label, rgb, kind)] of the plotted series: the live box draws the
+        legend in its own column beside the plot (v0.77), so a long name never
+        squeezes the axes."""
+        return list(self._legend)
+
+    def _plotted(self):
+        self._legend = frap.legend_entries(self.ax)
+        self.plot.draw_idle()
+        lb = getattr(self.win, 'live_box', None)
+        if lb is not None and lb.tab == 'frap_tab':
+            lb.legend.set_entries(self._legend)
+
     def _show_empty(self, text):
+        self._legend = []
         self.ax.clear()
         self.ax.set_xlabel('Time after bleach (s)')
         self.ax.set_ylabel('Recovery')
@@ -594,8 +609,8 @@ class FrapPanel(QWidget):
             if self.item is not None and self.item.nt > 1 and self.active():
                 self.refresh()
             return
-        frap.draw_curve(self.ax, c, self.fit.isChecked(), raw=view == 'raw')
-        self.plot.draw_idle()
+        frap.draw_curve(self.ax, c, self.fit.isChecked(), raw=view == 'raw', legend=False)
+        self._plotted()
         self.summary.setText(self.summary_text(c.summary(), c.fit is not None))
 
     @staticmethod
@@ -722,8 +737,8 @@ class FrapPanel(QWidget):
             self._show_empty('그래프에 표시할 그룹을 고르세요.' if all_gs else '시간축이 있는 이미지가 없습니다.')
             return
         frap.draw_groups(self.ax, gs, self.error.currentData(), self.fit.isChecked(),
-                         self.members.isChecked())
-        self.plot.draw_idle()
+                         self.members.isChecked(), legend=False)
+        self._plotted()
         lines = []
         for g in gs:
             s = frap.group_summary(g)
@@ -782,8 +797,9 @@ class FrapPanel(QWidget):
             traceback.print_exc()
             return
         if c is not None and self.view.currentData() != 'groups':
-            frap.draw_curve(self.ax, c, self.fit.isChecked(), raw=self.view.currentData() == 'raw')
-            self.plot.draw_idle()
+            frap.draw_curve(self.ax, c, self.fit.isChecked(), raw=self.view.currentData() == 'raw',
+                            legend=False)
+            self._plotted()
             self.summary.setText(self.summary_text(c.summary(), c.fit is not None))
 
     def move_roi(self, name, dx, dy):

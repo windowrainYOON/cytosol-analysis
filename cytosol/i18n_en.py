@@ -1851,11 +1851,16 @@ EN = {'LUT 프리셋': 'LUT Presets',
  '위치': 'Position',
  '범례 제목': 'Legend title',
  '열 수': 'Columns',
- '범례를 그래프 위에서 끌면 ‘직접 놓기’가 됩니다. 이름은 범례에서 두 번 클릭해 고칩니다. 아래는 시리즈 말고 직접 넣는 항목입니다.': 'Dragging the legend on the graph '
-                                                                                'makes it ‘Placed by hand’. Edit names '
-                                                                                'by double-clicking in the legend. '
-                                                                                'Below are entries added by hand, not '
-                                                                                'series.',
+ '그래프 위 / 오른쪽 범례는 자기 칸을 따로 쓰고 긴 이름은 줄바꿈되어, 그래프 영역이 줄지 않습니다. 범례를 끌면 ‘직접 놓기’가 됩니다. 이름은 범례에서 두 번 클릭해 고칩니다. 아래는 시리즈 말고 직접 넣는 항목입니다.':
+     'A legend above or right of the graph has a space of its own and long names wrap, so the plot area does not '
+     'shrink. Dragging the legend makes it ‘Placed by hand’. Edit names by double-clicking in the legend. Below are '
+     'entries added by hand, not series.',
+ '범례 칸 크기': 'Legend space',
+ '그래프 위 / 오른쪽 범례가 쓰는 칸 (그림 세로 / 가로의 %). 이름은 이 칸 안에서 줄바꿈되고, 그래프 영역은 나머지를 씁니다.':
+     'Space for a legend above / right of the graph (% of the figure height / width). Names wrap inside it, the '
+     'plot area uses the rest.',
+ '끌어서 그래프 높이 조절 · 두 번 클릭: 기본 높이': 'Drag to change the graph height · double-click: default height',
+ '끌어서 범례 칸 / 그래프 칸 너비 조절': 'Drag to change the widths of the legend and the graph',
  '항목 이름': 'Entry name',
  '항목 색': 'Entry colour',
  '항목 점 모양': 'Entry marker',

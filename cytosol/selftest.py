@@ -2160,6 +2160,31 @@ def run(out_dir) -> int:
             raise AssertionError(f'FRAP fit: {s1}')
         if len(win.canvas._frap) != 3:
             raise AssertionError('FRAP ROIs not drawn on the image')
+        # legend in its own column beside the live plot, long names never squeeze the axes (v0.77)
+        lb = win.live_box
+        c.label = 'a very long FRAP image name, pH 7.5, 150 mM NaCl, 5 % PEG_0001_LSM ' * 2
+        fp._replot()
+        lb.refresh()
+        app.processEvents()
+        if not lb.legend.isVisibleTo(lb) or not lb.legend.entries or fp.ax.get_legend() is not None:
+            raise AssertionError('FRAP legend not beside the live plot')
+        lb.set_plot_height(300)
+        lb.set_legend_width(120)
+        app.processEvents()
+        if lb.plots.height() != 300 or abs(lb.split.sizes()[0] - 120) > 2:
+            raise AssertionError(f'live plot not resized: {lb.split.height()} {lb.split.sizes()}')
+        lb.set_plot_height(150)
+        if True:  # saved figure: legend wraps, axes keep their width
+            from matplotlib.figure import Figure as _Fig
+            from matplotlib.backends.backend_agg import FigureCanvasAgg as _Agg
+            f = _Fig(figsize=(4, 3.4), dpi=100, layout='constrained')
+            _Agg(f)
+            ax = f.add_subplot(111)
+            frap.draw_curve(ax, c, True)
+            f.canvas.draw()
+            if ax.get_position().width < 0.6:
+                raise AssertionError(f'FRAP figure axes squeezed by the legend: {ax.get_position().width:.2f}')
+        c.label = items[0].label
         # ROI card = settings rows; the file's own bleach region has no 지름 row
         rf = fp._roi_form
         if not rf.property('hig_settings') or rf.isRowVisible(fp._bleach_d_row) \
@@ -2416,6 +2441,19 @@ def run(out_dir) -> int:
             raise AssertionError(f'FRAP graph: {len(pt.rows)} points, {shown} shown, {list(tabs)}')
         if gw.split.sizes()[0] < 2 * gw.split.sizes()[1]:
             raise AssertionError(f'graph / table split {gw.split.sizes()}')
+        # legend above in a band of its own: a long name wraps, the plot keeps its width (v0.77)
+        long = 'a very long FRAP image name, pH 7.5, 150 mM NaCl, 5 % PEG_0001_LSM ' * 2
+        old_label = gw.spec.series[0].label
+        gw.spec.series[0].label = long
+        for loc, space in (('above', 0), ('right', 0), ('right', 40)):
+            gw.spec.legend_loc, gw.spec.legend_space = loc, space
+            gw.render()
+            w = gw.art['ax'].get_position().width
+            lim = 0.6 if loc == 'above' else 1 - (space or G.LEGEND_RIGHT_AUTO) / 100 - 0.2
+            if w < lim:
+                raise AssertionError(f'legend {loc} {space} squeezes the plot: width {w:.2f}')
+        gw.spec.series[0].label, gw.spec.legend_loc, gw.spec.legend_space = old_label, 'above', 0
+        gw.render()
         # every chart type draws
         for chart in G.CHARTS:
             gw.chart.setCurrentIndex(gw.chart.findData(chart))

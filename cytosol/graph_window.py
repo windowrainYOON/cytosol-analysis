@@ -1089,6 +1089,13 @@ class GraphWindow(QMainWindow):
         # 범례 (+ its own entries)
         ncol = QSpinBox()
         ncol.setRange(1, 10)
+        space = QSpinBox()
+        space.setRange(0, 70)
+        space.setSuffix(' %')
+        space.setSpecialValueText('자동')
+        space.setToolTip('그래프 위 / 오른쪽 범례가 쓰는 칸 (그림 세로 / 가로의 %). 이름은 이 칸 안에서 줄바꿈되고, '
+                         '그래프 영역은 나머지를 씁니다.')
+        self.legend_space = self.b.bind(space, sp, 'legend_space')
         self.item_list = QListWidget()
         self.item_list.setMaximumHeight(80)
         self.item_list.currentRowChanged.connect(self._item_picked)
@@ -1104,9 +1111,11 @@ class GraphWindow(QMainWindow):
                             ('위치', self.b.bind(_combo(G.LEGEND_LOCS), sp, 'legend_loc', data=True)),
                             ('범례 제목', self.b.bind(QLineEdit(), sp, 'legend_title')),
                             ('열 수', self.b.bind(ncol, sp, 'legend_ncol')),
+                            ('범례 칸 크기', theme.auto_value(self.legend_space, 30)),
                             self.b.bind(QCheckBox('테두리'), sp, 'legend_frame'),
                             *self._font_rows(lambda: self.spec.legend_font),
-                            _hint('범례를 그래프 위에서 끌면 ‘직접 놓기’가 됩니다. 이름은 범례에서 두 번 클릭해 고칩니다. '
+                            _hint('그래프 위 / 오른쪽 범례는 자기 칸을 따로 쓰고 긴 이름은 줄바꿈되어, 그래프 영역이 '
+                                  '줄지 않습니다. 범례를 끌면 ‘직접 놓기’가 됩니다. 이름은 범례에서 두 번 클릭해 고칩니다. '
                                   '아래는 시리즈 말고 직접 넣는 항목입니다.'),
                             self.item_list, _row(add, rm), ('항목 이름', it_label),
                             ('항목 색', self.b.bind(ColorButton(), ci, 'color')),
