@@ -15,7 +15,8 @@ Variants (``Window`` component, component library v0.75):
 ============  ==========================================================
 
 The floating variants (alert, prompt, progress, task) are frameless with a
-rounded panel (``theme.WINDOW_RADIUS`` 18) and one soft shadow; the large
+rounded panel (``theme.WINDOW_RADIUS`` 18) and one soft shadow, never a
+macOS sheet (window-modal is shown application-modal); the large
 variants keep the system title bar, whose corners and shadow the OS draws.
 """
 from __future__ import annotations
@@ -102,6 +103,15 @@ class RoundedDialog(QDialog):
         self.body.addSpacing(8)
         self.body.addLayout(row)
         return row
+
+    def setVisible(self, visible: bool):  # noqa: N802
+        # macOS shows a window-modal dialog with a parent as a sheet, which
+        # draws its own opaque rounded window around our panel: a box in a
+        # box (the 불러오는 중… progress window).  A floating window is never a
+        # sheet, so window-modal becomes application-modal before it shows.
+        if visible and self.windowModality() == Qt.WindowModality.WindowModal:
+            self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        super().setVisible(visible)
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.MouseButton.LeftButton:
