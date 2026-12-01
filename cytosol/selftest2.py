@@ -1753,6 +1753,14 @@ def components_step(out: Path):
         raise AssertionError('progress cancel')
     pr.reset() if hasattr(pr, 'reset') else None
     pr.close()
+    # a floating window is never a macOS sheet (box in a box): window-modal
+    # is shown application-modal
+    pr = Progress('작업', '취소', 0, 10, win)
+    pr.setWindowModality(Qt.WindowModality.WindowModal)
+    pr.show()
+    if pr.windowModality() != Qt.WindowModality.ApplicationModal:
+        raise AssertionError(f'progress shown as sheet: {pr.windowModality()}')
+    pr.close()
     # Steps: only passed steps are clickable
     st = Steps(['종류', '축 배치', '그룹'])
     st.resize(400, 40)
