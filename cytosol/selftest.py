@@ -2171,7 +2171,9 @@ def run(out_dir) -> int:
         lb.set_plot_height(300)
         lb.set_legend_width(120)
         app.processEvents()
-        if lb.plots.height() != 300 or abs(lb.split.sizes()[0] - 120) > 2:
+        # the legend gets 120 or what is left beside the plot's minimum width
+        want = min(120, sum(lb.split.sizes()) - lb.plots.minimumWidth())
+        if lb.plots.height() != 300 or abs(lb.split.sizes()[0] - want) > 2:
             raise AssertionError(f'live plot not resized: {lb.split.height()} {lb.split.sizes()}')
         lb.set_plot_height(150)
         if True:  # saved figure: legend wraps, axes keep their width
