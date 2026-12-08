@@ -70,6 +70,9 @@ def radios(parent, options, current, on_pick, per_row=2):
     return w, out
 
 
+CHIPS_W = 400   # room for a chip grid in the pipeline inspector (480 wide, less the card padding)
+
+
 def chips_grid(items, on, changed, per_row=3, tips=None, enabled=None):
     """Multi-select chips in a grid (inside a settings card a flow collapses)."""
     w = QWidget()
@@ -78,8 +81,11 @@ def chips_grid(items, on, changed, per_row=3, tips=None, enabled=None):
     g.setHorizontalSpacing(8)
     g.setVerticalSpacing(6)
     boxes = {}
+    made = [theme.chip(QCheckBox(text)) for _key, text in items]
+    widest = max([b.sizeHint().width() for b in made] + [1])
+    per_row = max(1, min(per_row, CHIPS_W // (widest + 8)))   # columns that fit the inspector (v0.78)
     for k, (key, text) in enumerate(items):
-        b = theme.chip(QCheckBox(text))
+        b = made[k]
         b.setChecked(key in on)
         if tips and tips.get(key):
             b.setToolTip(tips[key])

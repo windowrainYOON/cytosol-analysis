@@ -58,7 +58,7 @@ from .pipeline_editors import RoiEditors
 from .ui.fit import FitScroll
 from .ui.pipeline_flow import FlowCanvas, LaneChip, StagePalette
 from .ui.pipeline_parts import STAGE, HEAD, _hint, _status_chip, StageList, ReviewPicker, ReviewBand  # noqa: E402,F401  (component library)
-SIDEBAR_W, INSPECTOR_W, INSPECTOR_MIN_W = 240, 430, 320   # step palette | lanes | inspector (like the main window)
+SIDEBAR_W, INSPECTOR_W, INSPECTOR_MIN_W = 240, 480, 470   # step palette | lanes | inspector (stage editors need 470: their value labels do not wrap)
 GROUP_NOTE = {'start': '데이터', 'detect': '이미지 → ROI', 'roi_op': 'ROI → ROI', 'roi_filter': 'ROI → 고른 ROI',
               'roi_track': 'ROI → 트랙', 'measure': 'ROI × 채널 → 값', 'calc': '값 → 값', 'human': '검토',
               'end': '그래프 · 저장', 'track': 'object → 트랙', 'op': 'object → object'}
