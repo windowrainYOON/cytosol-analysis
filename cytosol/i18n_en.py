@@ -5153,3 +5153,26 @@ EN.update({'미리 볼 ROI가 없습니다': 'No ROIs to preview', '미리 보�
            '이미지를 열고 검출 단계를 한 번 돌리면 미리 볼 수 있습니다.': 'Open an image and run the detection stages once to see a preview.',
            '조건 빼기': 'Remove condition'})
 EN.update({'검출 단계를 한 번 돌리면 미리 볼 수 있습니다.': 'Run the detection stages once to see a preview.'})
+# v0.78 pipeline flow view (ROI lanes)
+EN.update({'단계 찾기': 'Find a step', '흐름': 'Flow', '목록': 'List',
+           '레인 위로 끌어 놓으면 그 ROI를 입력으로 받는 단계가 됩니다. 두 번 누르면 고른 단계 다음에 들어갑니다.':
+               'Drop a step on a lane and it takes that ROI as input. Double-click adds it after the selected step.',
+           'ROI 이름마다 색 레인: 단계가 어느 ROI를 받고 만드는지 (⌃⌥1)':
+               'A coloured lane per ROI name: which ROIs each step takes and makes (⌃⌥1)',
+           '단계 목록: 묶음별 차례 (⌃⌥2)': 'Step list: order by group (⌃⌥2)',
+           '축소 (⌘−)': 'Zoom out (⌘−)', '확대 (⌘+)': 'Zoom in (⌘+)', '화면 맞춤 (⌘0)': 'Fit (⌘0)',
+           '색 선 = ROI 이름 하나 · 회색 점선 = 측정값 · 흐린 점선 = 뒤에서 안 쓰는 ROI · 가로 띠 = 모든 ROI가 지나는 단계':
+               'Coloured line = one ROI name · grey dashes = measured values · faint dots = ROI not used later · '
+               'band = a step every ROI passes',
+           '이 ROI가 쓰이는 곳': 'Where this ROI is used', '누르면 그 단계로 갑니다.': 'Click to go to that step.',
+           '뒤에서 쓰는 단계 없음': 'No later step uses it',
+           '흐름에서 레인을 누르면 그 ROI만 강조되고, 만든 단계와 쓰는 단계가 함께 보입니다.':
+               'Click a lane in the flow to highlight that ROI with the step that made it and the steps that use it.',
+           '단계가 없습니다. 왼쪽 목록에서 단계를 흐름으로 끌어 놓거나 ＋ 단계 추가로 시작하세요.':
+               'No steps. Drag a step from the list on the left onto the flow, or start with ＋ Add step.',
+           '단계가 없습니다. 왼쪽 목록에서 단계를 끌어 놓으세요.': 'No steps. Drag a step from the list on the left.',
+           '영역 · 시점마다': 'Region · per timepoint', '점 영역 · 시점마다': 'Spot region · per timepoint',
+           '선 영역': 'Line region', '누르면 이 ROI만 강조합니다.': 'Click to highlight only this ROI.',
+           '  (꺼짐)': '  (off)'})
+TEMPLATES.update({'  ·  없는 ROI: {}': '  ·  missing ROI: {}', '{} → {}\n누르면 이 ROI만 강조합니다.': '{} → {}\nClick to highlight only this ROI.'})
+EN.update({'흐름으로 끌어 놓거나 두 번 누르면 추가됩니다.': 'Drag it onto the flow or double-click to add it.'})

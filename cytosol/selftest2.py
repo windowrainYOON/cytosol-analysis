@@ -1331,6 +1331,56 @@ def language_step(out: Path):
     return 'English ⇄ 한국어 at once, sources kept, page fits'
 
 
+def _pipeline_flow_check(app, pw, out: Path):
+    """v0.78 (owner pick 2026-12-08, mockup B): the pipeline as ROI lanes."""
+    from . import pipeline as P
+    from . import pipeline_flow as PF
+    from .pipeline_presets import PRESETS
+
+    spec = P.PipelineSpec.from_dict(PRESETS[0])
+    fl = PF.layout(spec)
+    lanes = [fl.lanes[k] for k in fl.order]
+    names = {n: ln for ln in lanes for _r, n in ln.names}
+    if lanes[-1].kind != 'value' or fl.image is None or fl.order[0] != fl.image:
+        raise AssertionError('flow: image lane first, value lane last')
+    cyto_ns = names.get('Cyto_noSpot')
+    if cyto_ns is None or sorted(fl.lanes[j].last_name for j in cyto_ns.joins) != ['Cyto', 'Spot']:
+        raise AssertionError('flow: ROI 연산 joins its inputs into a new lane')
+    inner = names.get('Cell_inner')
+    if inner is None or inner.parent != names['Cell'].key or inner.color != names['Cell'].color:
+        raise AssertionError('flow: a filter of a ROI still used later branches off in its colour')
+    sel = PF.layout(P.PipelineSpec.from_dict(PRESETS[4]))   # Spot_track → Spot_signal renames one lane
+    if not any([n for _r, n in ln.names] == ['Spot_track', 'Spot_signal'] for ln in sel.lanes.values()):
+        raise AssertionError('flow: a filter whose input is not used later renames the lane')
+    review = [r for r in fl.rows if spec.stages[r.i]['kind'] == 'human.review']
+    if not review or not review[0].band:
+        raise AssertionError('flow: 검토 is a band')
+    pw.set_spec(spec)
+    pw.show()
+    app.processEvents()
+    if pw.view_stack.currentWidget() is not pw.flow_scroll:
+        raise AssertionError('flow view not the default')
+    pw.flow_canvas.grab().save(str(out / 'pipeline_flow.png'))
+    # a lane click shows the stage that made that ROI, with where it is used
+    pw._lane_clicked('Spot')
+    if pw.sel != fl.maker('Spot'):
+        raise AssertionError('lane click: maker stage')
+    # a stage dropped on a lane gets that ROI as input
+    n = len(pw.spec.stages)
+    at = fl.maker('Spot') + 1
+    st = pw.add_stage_at('roi.filter', {'by': 'relation'}, at, 'Spot')
+    if len(pw.spec.stages) != n + 1 or pw.spec.stages[at] is not st or st['settings']['input'] != 'Spot':
+        raise AssertionError(f'drop on lane: {st and st["settings"]}')
+    if not st['settings']['out'].startswith('Spot'):
+        raise AssertionError(f'drop on lane: out {st["settings"]["out"]}')
+    pw.set_view('list')
+    pw.set_view('flow')
+    pw.set_zoom(0.8)
+    pw.fit_flow()
+    app.processEvents()
+    pw.hide()
+
+
 def pipeline_step(out: Path):
     """파이프라인 (v0.73): every preset loads, validates and shows each stage
     editor; a pipeline with 연산 (keep / subtract / ring / bands …), 측정 and
@@ -1398,6 +1448,7 @@ def pipeline_step(out: Path):
     pw.move_stage(kinds.index('start.auto_group'), kinds.index('roi.op'))
     if [s['kind'] for s in pw.spec.stages] == kinds:
         raise AssertionError('free move refused')
+    _pipeline_flow_check(app, pw, out)
     stages = [
         {'kind': 'start.auto_group'},
         {'kind': 'detect.roi', 'settings': {'method': 'cells'}},

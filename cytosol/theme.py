@@ -58,6 +58,8 @@ from PySide6.QtWidgets import (
 # Only the semantic tokens the app needs; values are Apple's system colours.
 TOKENS = {
     'light': {
+        'yellow': '#ffcc00', 'mint': '#00c8b3', 'teal': '#00c3d0', 'cyan': '#00c0e8', 'indigo': '#6155f5',
+        'purple': '#cb30e0', 'pink': '#ff2d55', 'brown': '#ac7f5e',
         'red': '#ff383c', 'orange': '#ff8d28', 'green': '#34c759', 'blue': '#0088ff',
         'gray': '#8e8e93', 'gray-3': '#c7c7cc', 'gray-5': '#e5e5ea',
         'background': '#ffffff', 'background-secondary': '#f5f5f7', 'accent': '#0066cc',
@@ -74,6 +76,8 @@ TOKENS = {
         'status-neutral-tint': '#8e8e9329',
     },
     'dark': {
+        'yellow': '#ffd600', 'mint': '#00dac3', 'teal': '#00d2e0', 'cyan': '#3cd3fe', 'indigo': '#6d7cff',
+        'purple': '#db34f2', 'pink': '#ff375f', 'brown': '#b78a66',
         'red': '#ff4245', 'orange': '#ff9230', 'green': '#30d158', 'blue': '#0091ff',
         'gray': '#8e8e93', 'gray-3': '#48484a', 'gray-5': '#2c2c2e',
         'background': '#000000', 'background-secondary': '#272729', 'accent': '#2997ff',

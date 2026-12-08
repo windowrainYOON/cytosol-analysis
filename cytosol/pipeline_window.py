@@ -2,9 +2,12 @@
 main window (design v3.x, /mnt/project-files/pipeline/; built in v0.73).
 
 Window: toolbar (파이프라인 pop-up, 저장…, 데이터 folder, 실행), a line with
-the stage / object / review count chip and the result folder, a sidebar of
-stages under their group headings (drag within a group, ⌥↑ / ⌥↓, context
-menu) and the selected stage's settings cards on the right. The run goes
+the stage / object / review count chip and the result folder, then three
+regions (v0.78, owner pick of mockup B): the step palette sidebar (drag a
+stage onto the flow), the content box with 흐름 (ROI colour lanes,
+`ui.pipeline_flow.FlowCanvas`) | 목록 (stages under their group headings,
+⌥↑ / ⌥↓, context menu) and the inspector (430) with the selected stage's
+settings cards. The run goes
 through `pipeline.Runner`; at a 검토 stage the main window shows the
 `ReviewBand` above the canvas until 검토 끝내고 계속."""
 
@@ -49,8 +52,13 @@ from . import theme
 from . import ui
 from .flow import FlowLayout
 
+from . import pipeline_flow as PF
+from .hig_widgets import Chip, IconButton, PaneSplitter, icon_group
 from .pipeline_editors import RoiEditors
+from .ui.fit import FitScroll
+from .ui.pipeline_flow import FlowCanvas, LaneChip, StagePalette
 from .ui.pipeline_parts import STAGE, HEAD, _hint, _status_chip, StageList, ReviewPicker, ReviewBand  # noqa: E402,F401  (component library)
+SIDEBAR_W, INSPECTOR_W, INSPECTOR_MIN_W = 240, 430, 320   # step palette | lanes | inspector (like the main window)
 GROUP_NOTE = {'start': '데이터', 'detect': '이미지 → ROI', 'roi_op': 'ROI → ROI', 'roi_filter': 'ROI → 고른 ROI',
               'roi_track': 'ROI → 트랙', 'measure': 'ROI × 채널 → 값', 'calc': '값 → 값', 'human': '검토',
               'end': '그래프 · 저장', 'track': 'object → 트랙', 'op': 'object → object'}
@@ -155,15 +163,20 @@ class PipelineWindow(RoiEditors, QDialog):
         super().__init__(win)
         self.win = win
         self.setWindowTitle('파이프라인')
-        self.resize(1100, 760)
+        self.resize(1600, 940)
         self.spec = spec or P.PipelineSpec()  # a new pipeline starts empty (v0.74)
         self.path = Path(path) if path else None
         self.runner: P.Runner | None = None
         self.sel = 0
         self._dirty = False
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 16, 20, 20)
-        outer.setSpacing(10)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        head = QWidget()
+        hl = QVBoxLayout(head)
+        hl.setContentsMargins(20, 14, theme.BOX_GAP + 10, 0)
+        hl.setSpacing(8)
+        outer.addWidget(head)
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -196,7 +209,7 @@ class PipelineWindow(RoiEditors, QDialog):
         self.run_btn = theme.prominent(QPushButton('실행'))
         self.run_btn.clicked.connect(self.run)
         bar.addWidget(self.run_btn)
-        outer.addLayout(bar)
+        hl.addLayout(bar)
 
         line = QHBoxLayout()
         self.count_chip = _status_chip('', 'neutral')
@@ -215,7 +228,7 @@ class PipelineWindow(RoiEditors, QDialog):
         for w in (self.conv_chip, self.conv_btn, self.undo_btn):
             line.addWidget(w)
             w.setVisible(False)
-        outer.addLayout(line)
+        hl.addLayout(line)
 
         # progress / done row (hidden until a run)
         self.prog_row = QWidget()
@@ -227,11 +240,9 @@ class PipelineWindow(RoiEditors, QDialog):
         pr.addWidget(self.prog_text)
         pr.addWidget(self.prog, 1)
         self.prog_row.setVisible(False)
-        outer.addWidget(self.prog_row)
+        hl.addWidget(self.prog_row)
 
-        body = QHBoxLayout()
-        body.setSpacing(20)
-        left = QVBoxLayout()
+        # body (owner pick 2026-12-08, mockup B): step palette | ROI lane flow | inspector
         self.add_btn = QPushButton('＋ 단계 추가')
         self.add_menu = QMenu(self.add_btn)
         for g, entries in ADD_MENU:
@@ -242,28 +253,245 @@ class PipelineWindow(RoiEditors, QDialog):
                 a.setToolTip(P.STAGES[k]['desc'])
                 a.triggered.connect(lambda _c=False, k=k, extra=extra: self.add_stage(k, **extra))
         self.add_btn.setMenu(self.add_menu)
-        left.addWidget(self.add_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        side = QWidget()
+        side.setObjectName('hig_sidebar')
+        side.setFixedWidth(SIDEBAR_W)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(*theme.SIDEBAR_MARGINS)
+        sl.setSpacing(8)
+        self.find = QLineEdit()
+        self.find.setPlaceholderText('단계 찾기')
+        self.find.setClearButtonEnabled(True)
+        sl.addWidget(self.find)
+        self.palette_list = StagePalette(ADD_MENU, dict(P.GROUPS))
+        self.palette_list.picked.connect(lambda k, extra: self.add_stage(k, **extra))
+        self.find.textChanged.connect(self.palette_list.filter)
+        sl.addWidget(self.palette_list, 1)
+        sl.addWidget(_hint('레인 위로 끌어 놓으면 그 ROI를 입력으로 받는 단계가 됩니다. '
+                           '두 번 누르면 고른 단계 다음에 들어갑니다.'))
+
+        content = QWidget()
+        content.setObjectName('hig_content')
+        content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(*theme.CONTENT_MARGINS)
+        cl.setSpacing(12)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.view_flow, self.view_list = Chip('흐름', False), Chip('목록', False)
+        for c in (self.view_flow, self.view_list):
+            c.setAutoExclusive(True)
+            top.addWidget(c)
+        self.view_flow.setToolTip('ROI 이름마다 색 레인: 단계가 어느 ROI를 받고 만드는지 (⌃⌥1)')
+        self.view_list.setToolTip('단계 목록: 묶음별 차례 (⌃⌥2)')
+        self.view_flow.setChecked(True)
+        self.view_flow.clicked.connect(lambda: self.set_view('flow'))
+        self.view_list.clicked.connect(lambda: self.set_view('list'))
+        top.addSpacing(8)
+        top.addWidget(self.add_btn)
+        top.addStretch(1)
+        self.zoom_out = IconButton('minus.circle', '축소 (⌘−)')
+        self.zoom_in = IconButton('plus.circle', '확대 (⌘+)')
+        self.zoom_fit = IconButton('fit', '화면 맞춤 (⌘0)')
+        self.zoom_label = QLabel('100 %')
+        theme.secondary(self.zoom_label)
+        self.zoom_out.clicked.connect(lambda: self.set_zoom(self.flow_canvas.scale / 1.15))
+        self.zoom_in.clicked.connect(lambda: self.set_zoom(self.flow_canvas.scale * 1.15))
+        self.zoom_fit.clicked.connect(self.fit_flow)
+        self.zoom_box = icon_group(self.zoom_out, self.zoom_in, self.zoom_fit)
+        top.addWidget(self.zoom_label)
+        top.addWidget(self.zoom_box)
+        cl.addLayout(top)
+        self.view_stack = QStackedWidget()
+        self.flow_canvas = FlowCanvas()
+        self.flow_canvas.stageClicked.connect(self._flow_clicked)
+        self.flow_canvas.laneClicked.connect(self._lane_clicked)
+        self.flow_canvas.menuAsked.connect(self._flow_menu)
+        self.flow_canvas.dropped.connect(self.add_stage_at)
+        self.flow_scroll = QScrollArea()
+        self.flow_scroll.setWidgetResizable(False)
+        self.flow_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.flow_scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.flow_scroll.setWidget(self.flow_canvas)
+        self.flow_scroll.viewport().installEventFilter(self)
+        self.view_stack.addWidget(self.flow_scroll)
         self.list = StageList()
-        self.list.setFixedWidth(300)
         self.list.currentItemChanged.connect(self._row_changed)
         self.list.moved.connect(self.move_stage)
         self.list.menuAsked.connect(self._stage_menu)
-        left.addWidget(self.list, 1)
-        body.addLayout(left)
+        self.view_stack.addWidget(self.list)
+        cl.addWidget(self.view_stack, 1)
+        self.legend = QLabel('색 선 = ROI 이름 하나 · 회색 점선 = 측정값 · 흐린 점선 = 뒤에서 안 쓰는 ROI · '
+                             '가로 띠 = 모든 ROI가 지나는 단계')
+        theme.hint(self.legend)
+        self.legend.setWordWrap(True)
+        self.legend.setAlignment(Qt.AlignmentFlag.AlignRight)
+        cl.addWidget(self.legend)
+
         self.pages = QStackedWidget()
-        self.editor = QScrollArea()
-        self.editor.setWidgetResizable(True)
-        self.editor.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.editor = FitScroll()
         self.pages.addWidget(self.editor)
         self.done_page = QWidget()
         self.pages.addWidget(self.done_page)
-        body.addWidget(self.pages, 1)
-        outer.addLayout(body, 1)
+        insp = QWidget()
+        insp.setObjectName('hig_inspector')
+        insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        il = QVBoxLayout(insp)
+        left_m, top_m, right_m, bottom_m = theme.INSPECTOR_MARGINS
+        il.setContentsMargins(left_m, top_m, right_m - 8, bottom_m)
+        il.addWidget(self.pages, 1)
+        insp.setMinimumWidth(INSPECTOR_MIN_W)
+        self.inspector = insp
+
+        body = PaneSplitter()
+        body.addWidget(side)
+        body.addWidget(content)
+        body.addWidget(insp)
+        body.setChildrenCollapsible(False)
+        for i, f in enumerate((0, 1, 0)):
+            body.setStretchFactor(i, f)
+        body.setSizes([SIDEBAR_W, 1600 - SIDEBAR_W - INSPECTOR_W, INSPECTOR_W])
+        self.body = body
+        outer.addWidget(body, 1)
 
         QShortcut(QKeySequence('Alt+Up'), self, lambda: self._nudge(-1))
         QShortcut(QKeySequence('Alt+Down'), self, lambda: self._nudge(1))
+        QShortcut(QKeySequence('Ctrl+Alt+1'), self, lambda: self.set_view('flow'))
+        QShortcut(QKeySequence('Ctrl+Alt+2'), self, lambda: self.set_view('list'))
+        QShortcut(QKeySequence.StandardKey.ZoomIn, self, lambda: self.set_zoom(self.flow_canvas.scale * 1.15))
+        QShortcut(QKeySequence.StandardKey.ZoomOut, self, lambda: self.set_zoom(self.flow_canvas.scale / 1.15))
+        QShortcut(QKeySequence('Ctrl+0'), self, self.fit_flow)
         self._fill_pick()
         self.rebuild()
+
+    # ---- flow view (ROI lanes, owner pick 2026-12-08) ----
+    def set_view(self, which):
+        """흐름 (ROI lanes) or 목록 (the stage list by group)."""
+        flow = which == 'flow'
+        (self.view_flow if flow else self.view_list).setChecked(True)
+        self.view_stack.setCurrentWidget(self.flow_scroll if flow else self.list)
+        for w in (self.zoom_box, self.zoom_label, self.legend):
+            w.setVisible(flow)
+
+    def set_zoom(self, s):
+        self.flow_canvas.set_scale(s)
+        self.zoom_label.setText(f'{round(self.flow_canvas.scale * 100)} %')
+
+    def fit_flow(self, height=True):
+        """Whole flow in the box (at most 100 %; ``height`` False = only its width, at least 75 %)."""
+        c = self.flow_canvas
+        vw = self.flow_scroll.viewport().width() - 4
+        vh = self.flow_scroll.viewport().height() - 4
+        n = len(c.flow.rows) if c.flow else 0
+        w, h = c.content_width(), c.TOP + n * c.RH + 24
+        s = min(1.0, vw / w) if w > 0 else 1.0
+        s = min(s, vh / h) if height and h > 0 else max(0.75, s)
+        self.set_zoom(s)
+
+    def eventFilter(self, obj, ev):
+        if getattr(self, 'flow_scroll', None) is not None and obj is self.flow_scroll.viewport() \
+                and ev.type() == ev.Type.Resize:
+            self.flow_canvas.set_fill(ev.size().width() - 2)
+        return super().eventFilter(obj, ev)
+
+    def _refresh_flow(self, errs=None):
+        errs = P.validate(self.spec) if errs is None else errs
+        bad = {int(e.split('단계')[0]) - 1 for e in errs if e.split('단계')[0].isdigit()}
+        self.flow = PF.layout(self.spec)
+        self.flow_canvas.set_flow(self.flow, self.sel, bad)
+
+    def _flow_clicked(self, i):
+        if 0 <= i < len(self.spec.stages):
+            self.sel = i
+            self.flow_canvas.sel = i
+            self.flow_canvas.update()
+            for r in range(self.list.count()):
+                if self.list.item(r).data(STAGE) == i:
+                    self.list.blockSignals(True)
+                    self.list.setCurrentRow(r)
+                    self.list.blockSignals(False)
+            self.show_stage(i)
+            ny = self.flow_canvas.row_y(i) * self.flow_canvas.scale
+            self.flow_scroll.ensureVisible(0, int(ny), 0, int(self.flow_canvas.RH * self.flow_canvas.scale))
+
+    def _lane_clicked(self, name):
+        """A lane picked: the stage that made that ROI is shown (with where it is used)."""
+        i = self.flow.maker(name) if getattr(self, 'flow', None) else None
+        if i is not None and i >= 0:
+            self._flow_clicked(i)
+
+    def _flow_menu(self, i, pos):
+        if 0 <= i < len(self.spec.stages):
+            self._stage_menu(i, pos)
+        else:
+            self.add_menu.exec(pos)
+
+    def add_stage_at(self, kind, extra, at, roi=''):
+        """A stage dropped on the flow: inserted before row ``at``; dropped on a
+        lane, the lane's ROI is its input (filter / track / measure / ROI 연산 A)."""
+        at = max(0, min(at, len(self.spec.stages)))
+        self.sel = at - 1
+        if not self.spec.stages or at == 0:
+            self.sel = -1
+        st = self.add_stage_v4(kind, **(extra or {})) if kind in P.V4_KINDS or not P.STAGES[kind].get('legacy') \
+            else self.add_stage(kind, **(extra or {}))
+        if st is None or not roi:
+            return st
+        s = st['settings']
+        if roi not in P.roi_kinds_before(self.spec, self.sel):
+            return st
+        key = {'roi.filter': 'input', 'roi.track': 'input', 'measure.roi': 'a', 'roi.op': 'a'}.get(kind)
+        if key is None:
+            if kind == 'detect.roi' and 'cells' in s:
+                s['cells'] = roi
+            else:
+                return st
+        else:
+            old = s.get(key)
+            s[key] = roi
+            if kind == 'roi.op' and s.get('b') == roi:
+                s['b'] = old if old != roi else ''
+            if 'out' in s and kind in ('roi.filter', 'roi.op') and old and s['out'].startswith(old):
+                used = set(P.roi_kinds_before(self.spec, len(self.spec.stages))) - {s['out']}
+                n = base = roi + s['out'][len(old):]
+                k = 2
+                while n in used:
+                    n, k = f'{base}{k}', k + 1
+                s['out'] = n
+        self.rebuild()
+        return st
+
+    def _uses_card(self, lay, st, i):
+        """이 ROI가 쓰이는 곳: for each ROI the stage makes, its kind, lane colour
+        and the stages that read it (mockup B inspector)."""
+        flow = getattr(self, 'flow', None)
+        names = [n for n in P.produced(st)] if flow else []
+        if not names:
+            return
+        box, form = _card('이 ROI가 쓰이는 곳')
+        kinds = P.roi_kinds_before(self.spec, i + 1)
+        for n in names:
+            ln = flow.lane_of(n)
+            uses = [u for u in flow.uses(n) if u > i]
+            parts = [LaneChip(n, ln.color if ln else 'gray')]
+            kt = PF.ROI_KIND_TEXT.get(kinds.get(n, ''), '')
+            if kt:
+                k = QLabel(kt)
+                theme.secondary(k)
+                parts.append(k)
+            for u in uses:
+                b = QPushButton(f'{u + 1} {P.stage_title(self.spec.stages[u])}')
+                b.setToolTip('누르면 그 단계로 갑니다.')
+                b.clicked.connect(lambda _c=False, u=u: self._flow_clicked(u))
+                parts.append(b)
+            if not uses:
+                t = QLabel('뒤에서 쓰는 단계 없음')
+                theme.secondary(t)
+                parts.append(t)
+            form.addRow(_flow(parts))
+        lay.addWidget(box)
+        lay.addWidget(_hint('흐름에서 레인을 누르면 그 ROI만 강조되고, 만든 단계와 쓰는 단계가 함께 보입니다.'))
 
     # ---- spec / library ----
     def _fill_pick(self):
@@ -302,6 +530,7 @@ class PipelineWindow(RoiEditors, QDialog):
         self._fill_pick()
         self.rebuild()
         self._show_conversion_line()
+        QTimer.singleShot(0, lambda: self.fit_flow(height=False))
 
     def _show_conversion_line(self):
         notes = getattr(self.spec, 'converted', None)
@@ -422,6 +651,7 @@ class PipelineWindow(RoiEditors, QDialog):
             if i == self.sel:
                 self.list.setCurrentItem(it)
         self.list.blockSignals(False)
+        self._refresh_flow(errs)
         self._update_line()
         self.show_stage(self.sel)
 
@@ -619,7 +849,7 @@ class PipelineWindow(RoiEditors, QDialog):
         lay = QVBoxLayout(page)
         lay.setSpacing(12)
         if not self.spec.stages:
-            lay.addWidget(_hint('단계가 없습니다. ＋ 단계 추가로 시작하세요.'))
+            lay.addWidget(_hint('단계가 없습니다. 왼쪽 목록에서 단계를 흐름으로 끌어 놓거나 ＋ 단계 추가로 시작하세요.'))
             lay.addStretch()
             self.editor.setWidget(page)
             return
@@ -642,6 +872,8 @@ class PipelineWindow(RoiEditors, QDialog):
             name.editingFinished.connect(lambda: (st.__setitem__('name', name.text().strip()), self._refresh_row()))
             form.addRow('단계 이름', name)
             lay.addWidget(box)
+        if st['kind'] in P.V4_KINDS:
+            self._uses_card(lay, st, i)
         lay.addStretch()
         theme.unify(page)
         self.editor.setWidget(page)
@@ -1212,6 +1444,7 @@ class PipelineWindow(RoiEditors, QDialog):
             st = self.spec.stages[it.data(STAGE)]
             first = it.text().split('\n')[0]
             it.setText(f'{first}\n     {P.stage_summary(st)}')
+        self._refresh_flow()
 
     def _ed_end_graph(self, lay, st, i):
         s = st['settings']

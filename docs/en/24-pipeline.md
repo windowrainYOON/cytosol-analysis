@@ -1,4 +1,4 @@
-# Pipeline (v0.73, named ROIs v0.76)
+# Pipeline (v0.73, named ROIs v0.76, flow view v0.78)
 
 [← Manual contents](README.md) · [한국어](../ko/24-pipeline.md)
 
@@ -26,16 +26,32 @@ settings file (`.json`) with **Import** opens this window too.
 - The line below: a `14 stages · 9 ROI names · 1 review` chip (an orange chip and `n problems` when
   something is wrong) and the result folder preview. A pipeline converted from the old format also shows a
   `Converted from the old format · n places · not saved` chip, **Changes…** and **Undo conversion**.
-- **Left sidebar**: **＋ Add Stage** (a menu per group: start · detect · ROI operation · ROI filter · ROI tracking ·
-  measure · value calculation · human · end) and the numbered stage list. A new stage goes right after the selected one.
+- **Left sidebar (step palette, v0.78)**: the stage kinds by group (start · detect · ROI operation · ROI filter ·
+  ROI tracking · measure · value calculation · human · end). **Find a step** filters them; **drag** one onto the flow,
+  or double-click it (or Return) to add it right after the selected stage.
+- **Centre (v0.78)**: **Flow | List** (`⌃⌥1` / `⌃⌥2`), the **＋ Add Stage** menu, zoom in / out / fit
+  (`⌘+` / `⌘−` / `⌘0`).
+  - **Flow**: every ROI name is a **coloured lane** (vertical line); stages are rows from top to bottom
+    (number · feature · input → result), each a pill node on the lanes it reads and makes. A detection starts new
+    lanes from the image lane (hexagon); an **ROI operation** joins its input lanes into a new lane; an **ROI filter /
+    ROI tracking** continues the same lane under the new name when its input is not used later, otherwise it branches
+    off in the same colour. A 「rest」 output nobody uses is a short faint branch. Measurements send their values to
+    the **grey dashed value lane** on the right (table name chips); value calculation and graphs sit on that lane.
+    **Review · Save** are bands across every lane. A lane is solid up to its last use and faintly dotted after it.
+  - Click a lane to highlight that ROI and open the stage that made it on the right. Click a row to select that stage;
+    `↑` / `↓` move between stages. Right-click: the stage menu (on an empty place: the add menu).
+  - **Drop a stage on a lane** and it takes that ROI as input (the input of ROI filter / ROI tracking, A of
+    measure / ROI operation). Dropped between rows, it goes in at that place.
+  - **List**: the former stage list (numbers, group titles). Drag to reorder **freely**. A move that would leave a
+    stage using a name not made before it is refused, with the reason in the status bar. `⌥↑` / `⌥↓` do the same.
   - A stage's title is **the feature it uses** (e.g. `Detect · Cytosol ROI`, `ROI filter · Relation`,
     `Measure · Signal intensity`). The second line shows **input → result names** (e.g. `Cyto, Spot → Cyto_noSpot`).
-  - Drag to reorder **freely**. A move that would leave a stage using a name not made before it is refused,
-    with the reason in the status bar. `⌥↑` / `⌥↓` do the same.
   - Right-click: up · down · duplicate · switch off (skip) · **Delete Stage…**.
-  - A stage using a name no earlier stage makes shows `⚠ Check` (reason in the tool tip).
-- **Right**: the settings cards of the selected stage. Every stage reads **input → what to do → details →
-  result name**; ROI inputs and channel inputs are separate cards, and the result-name card is always last.
+  - A stage using a name no earlier stage makes shows `⚠ Check` (list) / an orange `missing ROI` (flow).
+- **Right (inspector, 430)**: the settings cards of the selected stage. Every stage reads **input → what to do → details →
+  result name**; ROI inputs and channel inputs are separate cards. Below the result-name card, **Where this ROI is used**
+  lists each ROI the stage makes with its lane colour, its kind (region · per timepoint / spot region / track) and a
+  button per stage that reads it (click to go there).
 - Unless you name the pipeline yourself, it is named by the features it uses
   (e.g. `Cytosol ROI · Particle ROI · ROI filter · ROI operation · Signal intensity`).
 
