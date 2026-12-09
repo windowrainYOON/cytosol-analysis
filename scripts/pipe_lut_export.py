@@ -43,7 +43,7 @@ def main():
 
     spec = P.PipelineSpec.load(a.pipeline) if Path(a.pipeline).exists() else pipe._spec(a.pipeline)
     thr = next((st['settings']['signal_thr'] for st in spec.stages
-                if st['kind'] == 'track.particles' and (st.get('settings') or {}).get('signal_thr') is not None), None)
+                if st['kind'] in ('track.particles', 'roi.track') and (st.get('settings') or {}).get('signal_thr') is not None), None)
     print(f'LUT preset (exports only): {lut_path}; fixed signal threshold: {thr}', flush=True)
 
     # 1. movies on (export defaults otherwise)
