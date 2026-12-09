@@ -2,8 +2,9 @@
 
 usage: python scripts/cell_movie.py PROJECT.cyproj LOCAL_BG_CSV OUT IMAGE::CELL [IMAGE::CELL ...]
 Crops follow the cell's bounding box (union over frames, + 3 µm), cell outline from ParticleTracker's cell labels.
-Green (black → green) 0–30 (raw counts), Cy5 (black → red) auto (0.5–99.8 % of the crops), RI 0.5–99.8 %.
+Green (black → green) 0–GREEN_MAX (raw counts; env GREEN_MAX, default 30), Cy5 (black → red) auto (0.5–99.8 % of the crops), RI 0.5–99.8 %.
 """
+import os
 import pickle
 import sys
 from pathlib import Path
@@ -24,8 +25,10 @@ from cytosol.ptcore import registration, style  # noqa: E402
 proj, lbcsv, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 want = {}
 for s in sys.argv[4:]:
-    img, c = s.split('::')
-    want.setdefault(img, []).append(int(c))
+    for u in (list(pd.read_csv(s).cell) if s.endswith('.csv') else [s]):
+        img, c = u.split('::')
+        want.setdefault(img, []).append(int(c))
+GMAX = float(os.environ.get('GREEN_MAX', 30))
 out.mkdir(parents=True, exist_ok=True)
 style.setup()
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
@@ -87,7 +90,7 @@ for n, _ in enumerate(data.get('images') or []):
                 m = lab[y0:y1, x0:x1] == c
                 h = HT[z][np.ix_(hy[y0:y1], hx[x0:x1])].astype(float)
                 lo_h, hi_h = np.percentile(h, [.5, 99.8])
-                for a, im, ttl, cmap, vmin, vmax in ((axs[0], cb[z], 'green (0–30)', 'Greens_r', 0, 30),
+                for a, im, ttl, cmap, vmin, vmax in ((axs[0], cb[z], f'green (0–{GMAX:g})', 'Greens_r', 0, GMAX),
                                                     (axs[1], ca[z], 'Cy5', 'gray', lo_a, hi_a),
                                                     (axs[2], h, 'RI', 'gray', lo_h, hi_h)):
                     a.clear()
