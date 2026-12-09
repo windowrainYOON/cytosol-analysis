@@ -2,9 +2,11 @@
 
 usage: python scripts/cell_movie_merged.py PROJECT.cyproj OUT CELLS_CSV|IMAGE::CELL ...
 Crop = the cell's bounding box over all frames + 3 µm; yellow line = the cell outline (ParticleTracker cell labels).
-Display: pHrodo 0–6 (raw 8-bit), Cy5 0.5–99.8 % of the crop over time, RI 0.5–99.8 % (dimmed to 60 %).
+Cy5 colour: env CY5_COLOR=magenta (default) or red.
+Display: pHrodo 0–PH_MAX (raw 8-bit; env PH_MAX, default 6 for 50 ms / 30 % pHrodo), Cy5 0.5–99.8 % of the crop over time, RI 0.5–99.8 % (dimmed to 60 %).
 MP4 at 3 frames/s with the time stamp.
 """
+import os
 import pickle
 import sys
 from pathlib import Path
@@ -22,6 +24,7 @@ from cytosol import pt_engine  # noqa: E402
 from cytosol.project import read_project  # noqa: E402
 from cytosol.ptcore import registration, style  # noqa: E402
 
+CY_MAGENTA = os.environ.get('CY5_COLOR', 'magenta') == 'magenta'
 proj, out = Path(sys.argv[1]), Path(sys.argv[2])
 want = {}
 for s in sys.argv[3:]:
@@ -84,8 +87,8 @@ for n, _ in enumerate(data.get('images') or []):
             for z in range(T):
                 ri = .6 * scale(h_all[z], lo_h, hi_h)
                 cy = scale(ca[z], lo_a, hi_a)
-                ph = scale(cb[z], 0, 6)
-                rgb = np.clip(np.stack([ri + cy, ri + ph, ri + cy], -1), 0, 1)
+                ph = scale(cb[z], 0, float(os.environ.get('PH_MAX', 6)))
+                rgb = np.clip(np.stack([ri + cy, ri + ph, ri + (cy if CY_MAGENTA else 0)], -1), 0, 1)
                 ax.clear()
                 ax.axis('off')
                 ax.imshow(rgb)
@@ -94,7 +97,7 @@ for n, _ in enumerate(data.get('images') or []):
                     ax.contour(m, [.5], colors='y', linewidths=.8)
                 ax.text(.02, .97, f'{name} cell {c}   t = {z * dt / 60:.2f} h', transform=ax.transAxes, color='w',
                         va='top', fontsize=11)
-                ax.text(.02, .03, 'RI (gray)  Cy5 (magenta)  pHrodo (green)', transform=ax.transAxes, color='w',
+                ax.text(.02, .03, f'RI (gray)  Cy5 ({"magenta" if CY_MAGENTA else "red"})  pHrodo (green)', transform=ax.transAxes, color='w',
                         fontsize=9)
                 bar = 10 / 0.1125
                 ax.plot([wid - bar - 10, wid - 10], [hgt - 12, hgt - 12], color='w', lw=3)
