@@ -101,6 +101,10 @@ def render(it, path, flagged=()):
     return str(path)
 
 
+# chips about the whole image (no cell numbers)
+WHOLE = {'count': '세포 수 범위 밖', 'failed': '검출 실패'}
+
+
 def cell_rows(it, chips):
     c = it.cells
     if c is None or not len(c):
@@ -259,7 +263,7 @@ def main(a):
         res = show(win, out, d, keys)
         lines = []
         for r in res:
-            ch = ', '.join(f'{k} {v if not isinstance(v, list) else ",".join(map(str, v)) or ""}'.strip()
+            ch = ', '.join(WHOLE.get(k) or f'{k} {",".join(map(str, v)) if isinstance(v, list) else v}'
                            for k, v in r['chips'].items()) or '칩 없음'
             lines.append(f'{r["image"]}: 세포 {r["n"]}개 · {ch}{" · 제외됨" if r["excluded"] else ""}\n  {r["png"]}')
         _out(a, {'images': res}, '\n'.join(lines) or '검토할 이미지가 없습니다.')

@@ -416,4 +416,9 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # h5py's global lock can still be held by a read-ahead thread when the
+    # interpreter finalizes, which then waits on it for ever (roi show on TCFs)
+    os._exit(code)

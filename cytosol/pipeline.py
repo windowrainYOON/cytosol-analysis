@@ -1453,6 +1453,11 @@ class Runner:
             it.pipe_objects = {}
             it.pipe_alias = {}
         items = self.active_items()
+        again = [i for i, stage in enumerate(self.spec.stages[:upto]) if stage.get('enabled', True)
+                 and stage_group(stage) not in ('start', 'detect', 'track', 'roi_track', 'human', 'end')]
+        # their errors from before the review are made again (or fixed) below
+        tags = tuple(f'{i + 1}단계 ' for i in again)
+        st.errors = [e for e in st.errors if not any(e.startswith(t) or f' {t}' in e for t in tags)]
         for i, stage in enumerate(self.spec.stages[:upto]):
             if not stage.get('enabled', True):
                 continue
@@ -1460,7 +1465,7 @@ class Runner:
             if k in ('detect.roi', 'roi.track'):
                 self._set_alias(stage, items)
                 continue
-            if stage_group(stage) in ('start', 'detect', 'track', 'roi_track', 'human', 'end'):
+            if i not in again:
                 continue
             self._log(event='replay', index=i + 1, kind=k, title=stage_title(stage))
             try:

@@ -11,6 +11,8 @@ of cell k = k). Cytosol = cell − nucleus, so fixing cells and nuclei fixes the
 
 Per image: `png` (`<out>/review/<image>_rois.png`), `n`, `chips` (chip → cell numbers), `cells` rows
 `{cell, x, y, area_um2, nucleus_um2, cytosol_um2, area_rel (÷ median), edge, status, chips}`.
+`count` (cell count outside the review stage's range) and `failed` (detection failed) are about the whole
+image, so their list is empty. Cells touching the frame are left out on purpose (default 제외).
 In the PNG: cell outline yellow, nucleus white, number at the centre (red = flagged), cyan ticks every
 100 px. Coordinates = image pixels, x right, y down.
 

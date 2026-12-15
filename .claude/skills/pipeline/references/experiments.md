@@ -19,5 +19,9 @@ Each TCF ~10 GB, 13 positions (`…T001P01` … `P13`), ~35 frames ≈ 11 h.
   LUT preset for image export only: 261124's `lut_preset.json` (pHrodo display 0–153).
 - Cells in these pipelines are ParticleTracker RI cells (whole cell incl. nucleus); not editable by
   `roi edit` yet.
+- 세포질 ROI on these TCFs (HT/RI) finds cells without nuclei: a `Nuc` measurement fails with
+  `ROI "Nuc"이(가) 없습니다` and `Cyto` = whole cell. Drop the Nuc measurement for TCF runs. Cells touching
+  the frame are left out (2–3 cells per field in P01 / P07); `roi edit --new` adds a missed one
+  (2026-12-15 demo: `Processed/_v0.79_check/roi_demo`).
 - After 6 h pHrodo/Cy5 rises in both conditions because Cy5 falls faster (bleaching suspected); compare
   the same timepoints.
