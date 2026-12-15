@@ -32,8 +32,8 @@ channel (e.g. 0–4095 for 12-bit) are taken from the file's metadata.
 
 ### TCF: HT and FL as one image
 
-**TCF: HT와 FL을 정렬해 한 이미지로** (TCF: align HT and FL into one image), on
-by default, opens a TCF as one entry with channels `RI`, `CH0`, `CH1`, …:
+**Preferences › 이미지 불러오기 › TCF: HT와 FL을 정렬해 한 이미지로** (TCF: align HT
+and FL into one image), on by default, opens a TCF as one entry with channels `RI`, `CH0`, `CH1`, …:
 fluorescence is resampled onto the HT pixel grid (pixel size around the
 shared image centre plus an automatic fine registration of at most 2 µm) and
 placed in Z from `3DFL/OffsetZ`. Turn it off to get HT and FL as two separate
@@ -42,20 +42,36 @@ entries. The setting applies to files added afterwards.
 ## Window layout
 
 The window has three panes: the image list (left), the preview (centre) and
-the tools (right: LUT, 마커, 이미지 정보 and the feature tabs). No line divides
-them; their tone does: the side panes are raised, lighter surfaces, the
-preview a recessed one, and the image list casts a soft shade on the
-preview's edge. Each region has its own inner padding (20 px). The capsule
+the tools (right: LUT, 마커, 이미지 정보 and the feature tabs), v0.58: the
+image list is the window's own, lowest layer; the preview and the tools float
+on it as two large rounded boxes (10 px from the window edge and from each
+other, a hairline edge, no shade). The preview box is a shade darker than the
+tools box. Each region has its own inner padding (20 px). The capsule
 buttons at the top of the tools pane switch tabs. A feature tab's **×** (or right-click › 탭 닫기)
 closes it.
 
 - The image list and the tools pane keep their width; making the window
   larger or smaller only changes the preview.
 - Drag the border between two panes to change a pane's width. The widths are
-  remembered for the next start.
-- The contents of a pane follow its width: rows of buttons and check boxes
-  continue on the next line, and a field moves under its label when the
-  row does not fit.
+  remembered for the next start. The tools pane on the right starts at 430 px and can be made as narrow as 320 px (v0.75.1).
+- The contents of a pane follow its width and are never cut off at the right or scrolled sideways:
+  rows of buttons and check boxes (two or more) continue on the next line, and a field moves under
+  its label when the row does not fit. Narrower still, the fields shrink together, pop-ups show
+  their value shortened, and long texts and card titles wrap or end in … (the full text in the
+  tool tip). Wider again, everything is back at its own width.
+- In a settings card each row has its name on the left and its value or
+  control at the right end, with a thin line between rows; numbers in a field
+  start at the left.
+- A **자동** (auto) switch sits after its label, at the end of the row (on =
+  blue). Every auto / manual choice is this switch. For a single value the
+  field keeps showing the value in use, greyed; an automatic size worked out
+  when drawing (marker sizes) hides its field until the switch is off. Where
+  auto and manual take different inputs, only the chosen side's show.
+- Every settings row of a card has the same height; a value with a slider is
+  one row: name – slider – number field (no arrows).
+- Pop-up menus have no box: the chosen value and a round arrow cap, as wide as
+  the longest choice. Click the value or the cap to open the list.
+- Hover an icon-only button to see its name (and shortcut).
 
 ## Image list
 
@@ -110,7 +126,7 @@ measurement tabs.
   the background (up to 1.5 GB; progress in the status bar), so scrubbing
   only redraws.
 - **Right-drag on the image** moves through T (left/right) and Z (up/down)
-  at the same time. Its speed is set in **파일 › 설정…** (Settings).
+  at the same time. Its speed is set in **Preferences**.
 - **Mouse wheel** (without `Cmd`/`Ctrl`): one timepoint per notch. On images
   that are not time series it scrolls the view.
 
@@ -118,7 +134,7 @@ measurement tabs.
 
 - Hold `Cmd` (Windows `Ctrl`) and drag up to zoom in around the point you
   pressed, down to zoom out. The wheel does not zoom. The speed is
-  **확대/축소 드래그** (Zoom drag) in **파일 › 설정…** (default 0.6).
+  **확대/축소 드래그** (Zoom drag) in **Preferences** (default 0.6).
 - `]` zooms in, `[` zooms out (around the view centre, 1.25× per press).
 - **영역 확대** (Zoom to area, magnifier icon at the top right of the preview): press it and drag a rectangle; `Shift`+drag
   does the same without the button.
@@ -135,25 +151,40 @@ and their colors and contrast set, in the
 ## Crop regions
 
 Crops are rectangular regions of an image that can be viewed, projected and
-exported on their own. Choose **Tool › Crop › Crop 탭 열기** (Open Crop tab) in the menu
-bar to get the **Crop** tab on the right.
+exported on their own. There is no Crop tab (v0.58): the **Crop** icon, first
+of the icons at the top right of the canvas, handles them.
 
-1. Press **Crop 추가 (드래그)** (Add crop, drag) and drag on the image.
-   `Shift`+drag draws a square. Repeat for more regions; each is numbered on
-   the image and listed in the tab.
-2. Drag inside an existing crop to move it.
-3. **선택한 Crop만 보기** (Show selected crop only) previews one region.
-4. **선택한 Crop 삭제…** / **모든 Crop 삭제…** (Delete selected / all crops,
-   red text below a separator): deleted after the confirmation alert (its
-   default button is **취소**, Cancel).
-5. **같은 크기 이미지에 복사** (Copy to images of the same size): copies this
-   image's crops to every other image with the same size; move them per
-   image afterwards by dragging.
-6. Saving: image exports write every crop separately (`<name>_crop1_*`) and
-   the regions themselves as ImageJ rectangles, `<name>_crops.zip`.
-   **Crop › Crop 영역 ROI 저장** (Save crop ROIs) saves only the regions.
-   Loading that file with **Crop › Crop 영역 ROI 불러오기…** (or
-   **파일 › 불러오기**) brings the crops back.
+1. Switch the **Crop** icon on (blue): the image's crop regions show on the
+   canvas, and dragging outside them draws a new one (`Shift`+drag: a
+   square). The icon stays on after drawing, so you can keep drawing. With
+   the icon off, crop regions are not drawn on the canvas.
+2. While the icon is on, drag inside a region to move it.
+3. Each region is listed in the left sidebar under its image, e.g.
+   **Crop 1 77×77**; the triangle before the image name folds the rows away.
+   - **Click a crop row**: that crop fills the canvas (v0.75, crop view). The status bar
+     shows its size and place, e.g. `Crop 1 · 60×60 px (x 50–110, y 10–70) · file 120×80 px`,
+     and the scale bar shrinks to fit the crop (the marker setting stays). **단면 보기**
+     (sections) and **3D 투영** (3D projection) show only that crop too.
+   - **Click the image row**: back to the whole image (with the crop boxes while the
+     Crop icon is on). Picking another image always starts with the whole image.
+6. **Crop 영역도 따로 분석** (also analyze crop regions separately; check box above the
+   measure bar, off by default): when on, all-image detection and measurement treat
+   each crop like an image of its own, with its own result rows `image name · Crop 1`.
+4. **Right-click a crop row or a crop on the canvas** for:
+   - **이 ROI 복사** (copy, `⌘C` / `Ctrl+C`) and **붙여넣기** (paste, `⌘V` / `Ctrl+V`: a new
+     crop of the same place and shape),
+   - **수정** (edit): drag the 8 handles on the corners and sides to resize,
+   - **점 편집** (edit points): drag a vertex, click an edge to add a point,
+     `Option(⌥)`/`Alt`+click a point to delete it (polygon crop); `Esc` or a click
+     elsewhere ends it,
+   - **같은 크기 이미지에 Crop 복사** (copy crops to images of the same size),
+   - last, in red, **삭제…** (delete) and **이 이미지의 Crop 모두 삭제…** (delete all crops of
+     this image); the alert's default button is **취소** (Cancel).
+   The trash glyph at the end of the row and the `Delete` key delete too.
+5. Saving: **파일 › 내보내기…**, kind **Crop 영역**, writes an image per crop
+   (`<name>_crop1_*`) and the ImageJ ROIs `<name>_crops.zip` ([Export window](17-export.md)).
+   A crop reshaped with 점 편집 is cut as its bounding rectangle with the outside set to 0.
+   Loading `_crops.zip` with **파일 › 불러오기** brings the crops back.
 
 ## Image ID
 

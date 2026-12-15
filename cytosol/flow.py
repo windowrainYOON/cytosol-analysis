@@ -10,6 +10,8 @@ import shiboken6
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QPushButton,
+    QRadioButton,
     QBoxLayout,
     QCheckBox,
     QFormLayout,
@@ -22,9 +24,10 @@ from PySide6.QtWidgets import (
 
 
 class FlowLayout(QLayout):
-    def __init__(self, parent=None, spacing=6):
+    def __init__(self, parent=None, spacing=6, trailing=False):
         super().__init__(parent)
         self._items = []
+        self.trailing = trailing  # lines end at the trailing edge (a row that had a leading stretch)
         self.setSpacing(spacing)
         self.setContentsMargins(0, 0, 0, 0)
 
@@ -72,14 +75,24 @@ class FlowLayout(QLayout):
         r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x, y, line_h = r.x(), r.y(), 0
         gap = self.spacing()
+        line = []
+
+        def end_line():
+            if move and line:
+                shift = r.right() + 1 - (x - gap) if self.trailing else 0
+                for it, pos, hint in line:
+                    it.setGeometry(QRect(QPoint(pos + max(0, shift), y), hint))
+            line.clear()
+
         for it in self._visible():
             hint = it.sizeHint()
             if x > r.x() and x + hint.width() > r.right() + 1:
+                end_line()
                 x, y, line_h = r.x(), y + line_h + gap, 0
-            if move:
-                it.setGeometry(QRect(QPoint(x, y), hint))
+            line.append((it, x, hint))
             x += hint.width() + gap
             line_h = max(line_h, hint.height())
+        end_line()
         return y + line_h - rect.y() + m.bottom()
 
 
@@ -94,15 +107,26 @@ def _only_buttons(lay) -> list[QWidget] | None:
         w = it.widget()
         if w is None:
             continue  # stretch / spacing
+        if w.objectName() == 'hig_capsule':
+            widgets.append(w)  # an icon-button capsule wraps as one piece
+            continue
         if not isinstance(w, QAbstractButton):
             return None
         widgets.append(w)
     return widgets
 
 
-def _to_flow(lay) -> FlowLayout | None:
+def _to_flow(lay, min_n=3) -> FlowLayout | None:
     widgets = _only_buttons(lay)
-    if not widgets or len(widgets) < 3:
+    if widgets and len(widgets) >= 2 and all(isinstance(w, QRadioButton) for w in widgets):
+        min_n = 2  # one-of-several radios wrap as soon as the pane is narrow
+    if widgets and len(widgets) >= 2 and any(w.objectName() == 'hig_capsule' for w in widgets):
+        min_n = 2  # a toolbar row of capsules
+    if widgets and len(widgets) >= 2 and all(type(w) in (QPushButton, QCheckBox) for w in widgets):
+        # two text buttons / check boxes side by side wrap too: in a fixed-width box they
+        # must never hold the page wider (owner rule 2026-11-25, ui.fit)
+        min_n = 2
+    if not widgets or len(widgets) < min_n:
         return None
     if isinstance(lay, QGridLayout):  # keep the grid's reading order
         pos = {}
@@ -110,8 +134,11 @@ def _to_flow(lay) -> FlowLayout | None:
             r, c, _rs, _cs = lay.getItemPosition(lay.indexOf(w))
             pos[w] = (r, c)
         widgets.sort(key=pos.get)
-    flow = FlowLayout(spacing=max(lay.spacing(), 4))
-    if all(isinstance(w, QCheckBox) for w in widgets):
+    first = lay.itemAt(0) if isinstance(lay, QHBoxLayout) and lay.count() else None
+    trailing = first is not None and first.widget() is None and first.layout() is None \
+        and bool(first.expandingDirections() & Qt.Orientation.Horizontal)
+    flow = FlowLayout(spacing=max(lay.spacing(), 4), trailing=trailing)
+    if len(widgets) >= 3 and all(isinstance(w, QCheckBox) for w in widgets):
         # a row of three or more options picked together: multi-select chips
         from . import theme  # noqa: PLC0415
 
@@ -126,34 +153,35 @@ def _to_flow(lay) -> FlowLayout | None:
     return flow
 
 
-def reflow(root: QWidget):
+def reflow(root: QWidget, min_n: int = 3):
     """Make the panel `root` (built already) fit narrow widths: rows of three
-    or more buttons / check boxes become flow layouts, form rows may wrap."""
+    (min_n) or more buttons / check boxes become flow layouts, form rows may
+    wrap."""
     for w in [root] + root.findChildren(QWidget):
         lay = w.layout()
-        if lay is None:
-            continue
+        if lay is None or w.property('hig_no_reflow'):
+            continue  # e.g. an icon-button capsule: one toolbar group, never wrapped
         if isinstance(lay, (QHBoxLayout, QGridLayout)):
-            flow = _to_flow(lay)
+            flow = _to_flow(lay, min_n)
             if flow is not None:  # the widget's own layout: swap it
                 margins = lay.contentsMargins()
                 shiboken6.delete(lay)
                 flow.setContentsMargins(margins)
                 w.setLayout(flow)
                 continue
-        _reflow_layout(lay, w)
+        _reflow_layout(lay, w, min_n)
 
 
-def _reflow_layout(lay, owner):
+def _reflow_layout(lay, owner, min_n=3):
     if isinstance(lay, QFormLayout):
         lay.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         subs = [lay.itemAt(i).layout() for i in range(lay.count())]
         for sub in subs:
             if sub is None:
                 continue
-            flow = _to_flow(sub) if isinstance(sub, (QHBoxLayout, QGridLayout)) else None
+            flow = _to_flow(sub, min_n) if isinstance(sub, (QHBoxLayout, QGridLayout)) else None
             if flow is None:
-                _reflow_layout(sub, owner)
+                _reflow_layout(sub, owner, min_n)
                 continue
             row, role = lay.getLayoutPosition(sub)
             lay.takeAt(lay.indexOf(sub))
@@ -165,11 +193,11 @@ def _reflow_layout(lay, owner):
         if sub is None:
             continue
         if isinstance(sub, (QHBoxLayout, QGridLayout)) and isinstance(lay, QBoxLayout):
-            flow = _to_flow(sub)
+            flow = _to_flow(sub, min_n)
             if flow is not None:
                 stretch = lay.stretch(i)
                 lay.takeAt(i)
                 sub.setParent(None)
                 lay.insertLayout(i, flow, stretch)
                 continue
-        _reflow_layout(sub, owner)
+        _reflow_layout(sub, owner, min_n)

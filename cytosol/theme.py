@@ -45,10 +45,10 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QApplication,
+    QDialog,
     QFormLayout,
     QFrame,
     QLabel,
-    QMessageBox,
     QPushButton,
     QStyleFactory,
     QWidget,
@@ -58,29 +58,35 @@ from PySide6.QtWidgets import (
 # Only the semantic tokens the app needs; values are Apple's system colours.
 TOKENS = {
     'light': {
+        'yellow': '#ffcc00', 'mint': '#00c8b3', 'teal': '#00c3d0', 'cyan': '#00c0e8', 'indigo': '#6155f5',
+        'purple': '#cb30e0', 'pink': '#ff2d55', 'brown': '#ac7f5e',
         'red': '#ff383c', 'orange': '#ff8d28', 'green': '#34c759', 'blue': '#0088ff',
         'gray': '#8e8e93', 'gray-3': '#c7c7cc', 'gray-5': '#e5e5ea',
-        'background': '#ffffff', 'background-secondary': '#f2f2f7',
+        'background': '#ffffff', 'background-secondary': '#f5f5f7', 'accent': '#0066cc',
+        'region-base': '#e3e3e8', 'region-canvas': '#f5f5f7', 'region-box': '#ffffff',
         'background-tertiary': '#ffffff',
-        'label': '#000000', 'label-secondary': '#3c3c4399', 'label-tertiary': '#3c3c434d',
-        'placeholder': '#3c3c434d', 'separator': '#3c3c434a', 'separator-opaque': '#c6c6c8',
+        'label': '#1d1d1f', 'label-secondary': '#1d1d1fcc', 'label-tertiary': '#7a7a7a',
+        'placeholder': '#3c3c434d', 'separator': '#3c3c434a', 'separator-opaque': '#e0e0e0',
         'fill': '#78788033', 'fill-secondary': '#78788029', 'fill-tertiary': '#7676801f',
-        'fill-quaternary': '#74748014', 'link': '#007aff', 'on-accent': '#ffffff',
-        'grouped-background': '#f2f2f7', 'grouped-background-secondary': '#ffffff',
+        'fill-quaternary': '#74748014', 'link': '#0066cc', 'on-accent': '#ffffff',
+        'grouped-background': '#f5f5f7', 'grouped-background-secondary': '#ffffff',
         'gray-2': '#aeaeb2', 'gray-4': '#d1d1d6', 'gray-6': '#f2f2f7',
         'status-success-tint': '#34c75929', 'status-warning-tint': '#ff8d2829',
         'status-error-tint': '#ff383c29', 'status-info-tint': '#0088ff29',
         'status-neutral-tint': '#8e8e9329',
     },
     'dark': {
+        'yellow': '#ffd600', 'mint': '#00dac3', 'teal': '#00d2e0', 'cyan': '#3cd3fe', 'indigo': '#6d7cff',
+        'purple': '#db34f2', 'pink': '#ff375f', 'brown': '#b78a66',
         'red': '#ff4245', 'orange': '#ff9230', 'green': '#30d158', 'blue': '#0091ff',
         'gray': '#8e8e93', 'gray-3': '#48484a', 'gray-5': '#2c2c2e',
-        'background': '#000000', 'background-secondary': '#1c1c1e',
+        'background': '#000000', 'background-secondary': '#272729', 'accent': '#2997ff',
+        'region-base': '#0e0e10', 'region-canvas': '#18181b', 'region-box': '#1f1f22',
         'background-tertiary': '#2c2c2e',
-        'label': '#ffffff', 'label-secondary': '#ebebf599', 'label-tertiary': '#ebebf54d',
+        'label': '#ffffff', 'label-secondary': '#cccccc', 'label-tertiary': '#ebebf54d',
         'placeholder': '#ebebf54d', 'separator': '#54545899', 'separator-opaque': '#38383a',
         'fill': '#7878805c', 'fill-secondary': '#78788052', 'fill-tertiary': '#7676803d',
-        'fill-quaternary': '#7676802e', 'link': '#0984ff', 'on-accent': '#ffffff',
+        'fill-quaternary': '#7676802e', 'link': '#2997ff', 'on-accent': '#ffffff',
         'grouped-background': '#000000', 'grouped-background-secondary': '#1c1c1e',
         'gray-2': '#636366', 'gray-4': '#3a3a3c', 'gray-6': '#1c1c1e',
         'status-success-tint': '#30d1583d', 'status-warning-tint': '#ff92303d',
@@ -104,7 +110,7 @@ STATUS = {
 TEXT_ROLES = {
     'title-2': (17, QFont.Weight.Normal),
     'title-3': (15, QFont.Weight.Normal),
-    'headline': (13, QFont.Weight.Bold),
+    'headline': (13, QFont.Weight.DemiBold),  # design system: 600
     'body': (13, QFont.Weight.Normal),
     'callout': (12, QFont.Weight.Normal),
     'subhead': (11, QFont.Weight.Normal),
@@ -149,27 +155,40 @@ def scheme() -> str:
     return 'light'
 
 
-# The three regions of the window (Sidebar | Canvas | Inspector), design
-# system components/RegionLayout (owner request 2026-11-04): separated by
-# TONE and DEPTH, never by a line.  Sidebar and inspector are raised
-# surfaces, the canvas is the recessed one (never the brightest); the sidebar
-# casts one soft shade onto the canvas' leading edge.  Each region pads its
-# content with the desktop margin (20).
+# The three regions of the window (Sidebar | Canvas | Inspector), owner
+# request 2026-11-04 (v0.58, after the mockups): the sidebar is the lowest
+# layer, the window's own surface (the canvas lies on it, no shade between);
+# canvas and inspector float on it as two large rounded boxes (radius
+# BOX_RADIUS, a hairline edge, BOX_GAP around them).  The canvas box is a
+# shade darker than the inspector box.  Each region pads its content with
+# the desktop margin (20).
 REGION_MARGIN = 20
 SIDEBAR_MARGINS = (REGION_MARGIN,) * 4
 INSPECTOR_MARGINS = (REGION_MARGIN,) * 4
 CONTENT_MARGINS = (REGION_MARGIN,) * 4
-SHADE_W = 96  # width of the sidebar's shade on the canvas
+SHADE_W = 96  # width of the (unused since v0.58) sidebar shade on the canvas
 REGION_GAP = 24  # gap-section: between a region's header and its content
+BOX_RADIUS = 16  # the floating canvas / inspector boxes
+BOX_GAP = 10  # space around them (window edge, between the boxes)
 # token name, or (white, alpha) for the see-through (glass) variant
 _REGIONS = {
-    ('light', False): {'sidebar': 'background', 'canvas': 'background-secondary',
-                       'inspector': 'background', 'shade': 0.07},
-    ('dark', False): {'sidebar': 'background-secondary', 'canvas': 'background',
+    # inspector in the light grey of the pages (owner choice 2026-11-10: no white box)
+    ('light', False): {'sidebar': 'region-base', 'canvas': 'region-canvas',
+                       'inspector': 'background-secondary', 'shade': 0.0},
+    ('dark', False): {'sidebar': 'region-base', 'canvas': 'region-canvas',
                       'inspector': 'background-secondary', 'shade': 0.0},
-    ('light', True): {'sidebar': 0.44, 'canvas': 0.26, 'inspector': 0.62, 'shade': 0.11},
-    ('dark', True): {'sidebar': 0.14, 'canvas': 0.05, 'inspector': 0.20, 'shade': 0.30},
+    # glass: the sidebar adds no tint of its own, so it is the very material
+    # the title bar shows (one colour from the window top down, v0.58.1)
+    ('light', True): {'sidebar': 0.0, 'canvas': 0.55, 'inspector': 0.80, 'shade': 0.0},
+    ('dark', True): {'sidebar': 0.0, 'canvas': 0.06, 'inspector': 0.12, 'shade': 0.0},
 }
+
+
+def box_edge() -> QColor:
+    """Hairline around the floating boxes."""
+    c = QColor(0, 0, 0) if scheme() == 'light' else QColor(255, 255, 255)
+    c.setAlphaF(0.07 if scheme() == 'light' else 0.08)
+    return c
 
 
 def _glass_on() -> bool:
@@ -243,14 +262,14 @@ def palette(name: str | None = None) -> QPalette:
         p.setColor(group, R.Mid, t['separator-opaque'])
         p.setColor(group, R.Dark, t['gray'])
         p.setColor(group, R.Shadow, t['gray'].darker(160))
-        p.setColor(group, R.Highlight, t['blue'])  # accent
+        p.setColor(group, R.Highlight, t['accent'])  # accent (design system #0066cc)
         p.setColor(group, R.HighlightedText, t['on-accent'])
         p.setColor(group, R.Link, t['link'])
         p.setColor(group, R.LinkVisited, t['link'])
         p.setColor(group, R.BrightText, t['red'])
         p.setColor(group, R.PlaceholderText, t['placeholder'])
         if hasattr(R, 'Accent'):
-            p.setColor(group, R.Accent, t['blue'])
+            p.setColor(group, R.Accent, t['accent'])
         text = t['label'] if group != G.Disabled else _blend(t['label-tertiary'], win)
         for role in (R.WindowText, R.Text, R.ButtonText, R.ToolTipText):
             p.setColor(group, role, text)
@@ -287,7 +306,9 @@ def text_style(widget: QWidget, role: str = 'body', secondary: bool = False) -> 
 
 
 def hint(label: QWidget) -> QWidget:
-    """Help / hint text under a control: Callout in label-secondary (FormRow hint)."""
+    """Help / hint text under a control: Callout in label-secondary (FormRow hint).
+    In a settings card it belongs to the row above (no hairline between)."""
+    label.setProperty('hig_hint', True)
     return text_style(label, 'callout', secondary=True)
 
 
@@ -336,9 +357,11 @@ def _restyle(w: QWidget):
 
 
 def switch(box: QWidget) -> QWidget:
-    """Toggle switch: reserved for the 자동 / 수동 choice."""
+    """Toggle switch: reserved for the 자동 / 수동 choice.  Toggle component:
+    the label sits before the switch, the switch at the end of the row."""
     box.setProperty('hig_switch', True)
     box.setProperty('hig_chip', False)
+    box.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     _restyle(box)
     return box
 
@@ -352,17 +375,21 @@ def chip(box: QWidget) -> QWidget:
 
 
 def is_auto_choice(box) -> bool:
+    if box.property('hig_auto_choice'):  # a switch titled by its row (검출 자동화)
+        return True
     t = box.text().strip()
     return t == '자동' or t.startswith('자동 ') or t.startswith('자동(')
 
 
 # ---- one layout system for every inspector page -------------------------------
 
+SELECT_FIT_W = 220  # a Select wider than this shows its value elided
+SELECT_FIT_CHARS = 14
 PAGE_SPACING = 12  # between groups (plus the 24 px title band of the next group)
-GROUP_MARGINS = (12, 10, 12, 12)  # inset row padding 12: titles, labels, controls align
+GROUP_MARGINS = (16, 6, 16, 6)  # settings card: 16 left / right (design system), rows carry their own 40
 GROUP_SPACING = 8
 FORM_H_SPACING = 12
-FORM_V_SPACING = 8
+FORM_V_SPACING = 0  # settings rows are 40 high themselves (desktop-settings-row), the hairline at their edge
 
 
 def unify(page: QWidget):
@@ -385,6 +412,7 @@ def unify(page: QWidget):
         if isinstance(lay, QFormLayout):
             lay.setHorizontalSpacing(FORM_H_SPACING)
             lay.setVerticalSpacing(FORM_V_SPACING)
+            settings_rows(lay)
         for i in range(lay.count()):
             forms(lay.itemAt(i).layout())
 
@@ -398,16 +426,345 @@ def unify(page: QWidget):
         root.setContentsMargins(0, 0, 4, 12)
         root.setSpacing(PAGE_SPACING)
     for w in page.findChildren(QWidget):
+        if isinstance(w, QComboBox) and not w.isEditable() and w.sizeHint().width() > SELECT_FIT_W:
+            # Select: a long item list never holds the pane wide (fixed-width inspector, ui.fit);
+            # the pop-up still lists the full texts
+            w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(SELECT_FIT_CHARS)
         lay = w.layout()
         if lay is None:
             continue
         if isinstance(w, QGroupBox):
             lay.setContentsMargins(*GROUP_MARGINS)
             lay.setSpacing(GROUP_SPACING)
+            RowLines.attach(w)
         elif not isinstance(w, QTabWidget) and default_margins(lay):
             lay.setContentsMargins(0, 0, 0, 0)
         forms(lay)
     forms(root)
+
+
+SETTINGS_ROW_H = 40  # every settings row of a card 40 high (design system hig-settings__row)
+PLAIN_NUM_W = 76  # number field beside a slider
+PLAIN_NUM_MAX_W = 104
+
+
+def plain_number(spin: QAbstractSpinBox) -> QAbstractSpinBox:
+    """A number input without stepper arrows (beside a slider)."""
+    spin.setProperty('hig_plain', True)  # the sheet hides the stepper buttons
+    spin.setProperty('hig_num', True)  # the polisher leaves its width alone
+    spin.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    spin.setMinimumWidth(PLAIN_NUM_W)
+    spin.setMaximumWidth(PLAIN_NUM_MAX_W)
+    _restyle(spin)
+    return spin
+
+
+def slider_field(slider: QWidget, spin: QAbstractSpinBox, *extra: QWidget) -> QWidget:
+    """Slider input (owner rule 2026-11-04): title – slider – plain number
+    field on one row; `extra` (a 자동 switch …) follows at the row end."""
+    from PySide6.QtWidgets import QHBoxLayout, QSizePolicy  # noqa: PLC0415
+
+    holder = QWidget()
+    holder.setProperty('hig_no_reflow', True)
+    holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    lay = QHBoxLayout(holder)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(8)
+    lay.addWidget(slider, 1)
+    lay.addWidget(plain_number(spin))
+    for w in extra:
+        lay.addWidget(w)
+    return holder
+
+
+def auto_value(spin: QAbstractSpinBox, manual: float | None = None,
+               tip: str = '') -> QWidget:
+    """A value whose minimum means 자동 (special value text): the choice is a
+    자동 switch (owner rule 2026-11-04); while it is on the field is hidden
+    (there is no value of its own to show), off brings the last manual
+    value back (or `manual`)."""
+    from PySide6.QtWidgets import QHBoxLayout  # noqa: PLC0415
+
+    holder = QWidget()
+    holder.setProperty('hig_no_reflow', True)
+    lay = QHBoxLayout(holder)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(8)
+    box = QCheckBox('자동')
+    if tip:
+        box.setToolTip(tip)
+    lay.addWidget(spin)
+    lay.addWidget(box)
+    holder.auto_box = box
+    spin.auto_box = box
+    state = {'last': manual}
+
+    def from_spin(v):
+        on = v <= spin.minimum()
+        if not on:
+            state['last'] = v
+        box.blockSignals(True)
+        box.setChecked(on)
+        box.blockSignals(False)
+        spin.setVisible(not on)
+
+    def from_box(on):
+        if on:
+            spin.setValue(spin.minimum())
+        else:
+            v = state['last']
+            if v is None or v <= spin.minimum():
+                v = spin.minimum() + spin.singleStep()
+            spin.setValue(v)
+            spin.setFocus()
+
+    spin.valueChanged.connect(from_spin)
+    box.toggled.connect(from_box)
+    from_spin(spin.value())
+    return holder
+
+
+def show_rows(form: QFormLayout, widgets, visible: bool):
+    """Show only the inputs of the chosen 자동 / 수동 mode (owner rule
+    2026-11-04): hide the form rows of the other one."""
+    for w in widgets:
+        try:
+            form.setRowVisible(w, visible)
+        except (RuntimeError, TypeError):
+            w.setVisible(visible)
+
+
+SETTINGS_FIELD_W = 140  # hig-settings__control--field: every input / stepper of a card
+
+
+def _field_width(w):
+    """Inputs and steppers of a settings card share one width (left and
+    right edges line up); plain fields beside a slider keep theirs."""
+    from PySide6.QtWidgets import QLineEdit  # noqa: PLC0415
+
+    if isinstance(w, (QAbstractSpinBox, QLineEdit)) and not w.property('hig_plain'):
+        from PySide6.QtWidgets import QSizePolicy  # noqa: PLC0415
+
+        w.setFixedWidth(SETTINGS_FIELD_W)
+        w.setSizePolicy(QSizePolicy.Policy.Fixed, w.sizePolicy().verticalPolicy())
+
+
+def settings_rows(form: QFormLayout):
+    """Settings card rows (owner rule 2026-11-04): the title at the leading
+    edge, the control (field, pop-up, [value][자동], swatch …) at the end of
+    the row.  Fields that stretch (sliders, text fields) still fill the row."""
+    from PySide6.QtWidgets import QBoxLayout  # noqa: PLC0415
+
+    lead = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    # absolute: a switch is laid out right-to-left, which would mirror a plain AlignRight
+    end = Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    form.setLabelAlignment(lead)
+    form.setProperty('hig_settings', True)
+    for r in range(form.rowCount()):
+        for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.SpanningRole):
+            it = form.itemAt(r, role)
+            w = it.widget() if it is not None else None
+            if not isinstance(w, QWidget):
+                continue  # (a stale wrapper of a spacer item can come back on macOS)
+            if not w.property('hig_hint') \
+                    and w.minimumHeight() < SETTINGS_ROW_H and w.sizeHint().height() < SETTINGS_ROW_H:
+                w.setMinimumHeight(SETTINGS_ROW_H)  # one row height in the card
+    for r in range(form.rowCount()):
+        item = form.itemAt(r, QFormLayout.ItemRole.FieldRole)
+        if item is None or form.itemAt(r, QFormLayout.ItemRole.SpanningRole) is not None:
+            continue  # a spanning row (check box, note, buttons) keeps its place
+        lab = form.itemAt(r, QFormLayout.ItemRole.LabelRole)
+        if lab is None or (isinstance(lab.widget(), QLabel) and not lab.widget().text().strip()):
+            continue  # a slider row under its field follows that field
+        sub = item.layout()
+        if isinstance(sub, QBoxLayout) and sub.direction() in (
+                QBoxLayout.Direction.LeftToRight, QBoxLayout.Direction.RightToLeft):
+            n = sub.count()
+            nxt = form.itemAt(r + 1, QFormLayout.ItemRole.FieldRole) if r + 1 < form.rowCount() else None
+            if nxt is not None and nxt.layout() is not None and nxt.layout().count() > 1:
+                continue  # [min – max] above a pair of sliders: keep them lined up
+            fields = [sub.itemAt(i).widget() for i in range(n)
+                      if isinstance(sub.itemAt(i).widget(), QAbstractSpinBox)]
+            for i in range(n):  # a value field keeps its own width
+                if isinstance(sub.itemAt(i).widget(), (QAbstractSpinBox, QComboBox)):
+                    sub.setStretch(i, 0)
+            if len(fields) == 1:  # [value][자동]: the card's field width
+                _field_width(fields[0])
+            if n and sub.itemAt(n - 1).spacerItem() is not None:
+                sub.insertItem(0, sub.takeAt(n - 1))  # a trailing stretch moves to the front
+            elif not sub.expandingDirections() & Qt.Orientation.Horizontal:
+                for i in range(n):
+                    sub.setStretch(i, 0)
+                sub.insertStretch(0, 1)
+        if item.widget() is not None:
+            _field_width(item.widget())
+        if sub is None and item.widget() is not None and not (
+                item.widget().sizePolicy().expandingDirections() & Qt.Orientation.Horizontal):
+            item.setAlignment(end)
+
+
+def _slider_only(item) -> bool:
+    from PySide6.QtWidgets import QAbstractSlider  # noqa: PLC0415
+
+    w = item.widget()
+    if w is not None:
+        return isinstance(w, QAbstractSlider)
+    lay = item.layout()
+    if lay is None:
+        return False
+    kids = [lay.itemAt(i) for i in range(lay.count())]
+    return any(k.widget() is not None for k in kids) and all(
+        k.spacerItem() is not None or isinstance(k.widget(), (QAbstractSlider, QLabel)) for k in kids)
+
+
+_GROUP_SEQ = [0]
+
+
+def group_rows(*widgets, name: str | None = None) -> str:
+    """Rows that belong together (owner rule 2026-11-04): no hairline between
+    them, only around the group.  Pass any widget of each row (its title
+    label, field, holder or a widget inside the field's layout)."""
+    if name is None:
+        _GROUP_SEQ[0] += 1
+        name = f'g{_GROUP_SEQ[0]}'
+    for w in widgets:
+        if w is not None:
+            w.setProperty('hig_group', name)
+    return name
+
+
+def _item_group(item):
+    if item is None:
+        return None
+    w = item.widget()
+    if w is not None and isinstance(w, QWidget):  # not a stale spacer wrapper
+        g = w.property('hig_group')
+        if g:
+            return g
+        for c in w.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            g = c.property('hig_group')
+            if g:
+                return g
+        return None
+    lay = item.layout()
+    if lay is not None:
+        for i in range(lay.count()):
+            g = _item_group(lay.itemAt(i))
+            if g:
+                return g
+    return None
+
+
+def _row_group(form, r):
+    for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole,
+                 QFormLayout.ItemRole.SpanningRole):
+        g = _item_group(form.itemAt(r, role))
+        if g:
+            return g
+    return None
+
+
+class RowLines(QWidget):
+    """Hairlines between the rows of a settings card (Settings component):
+    drawn over the group box in the gaps between consecutive form rows, from
+    the text start to the card's inner edge.  A row with an empty title (a
+    slider under its field) continues the row above it: no line."""
+
+    @classmethod
+    def attach(cls, group: QWidget):
+        if group.findChild(RowLines, options=Qt.FindChildOption.FindDirectChildrenOnly) is None:
+            cls(group)
+
+    def __init__(self, group: QWidget):
+        super().__init__(group)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setGeometry(group.rect())
+        group.installEventFilter(self)
+        self.raise_()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.parentWidget() and ev.type() in (
+                QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show):
+            self.setGeometry(obj.rect())
+            self.raise_()
+            self.update()
+        return False
+
+    def lines(self) -> list[tuple[int, int, int]]:
+        """(y, x0, x1) of every hairline, in the group's coordinates."""
+        from PySide6.QtCore import QPoint  # noqa: PLC0415
+
+        group = self.parentWidget()
+        out = []
+        # SettingsPane: one 1 px line between settings, the card's full width
+        x0, x1 = 0, group.width()
+        # rows of every settings form in the card (pages such as 자동 / 수동 sit
+        # in forms of their own), in the card's coordinates, top to bottom
+        rows = []
+        for form in group.findChildren(QFormLayout):
+            if not form.property('hig_settings'):
+                continue
+            host = form.parentWidget()
+            if host is None or not host.isVisibleTo(group) or not host.isVisible():
+                continue
+            off = host.mapTo(group, QPoint(0, 0))
+            for r in range(form.rowCount()):
+                rect, cont, shown, nested = None, False, False, False
+                for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole,
+                             QFormLayout.ItemRole.SpanningRole):
+                    it = form.itemAt(r, role)
+                    if it is None or it.isEmpty():
+                        continue
+                    w = it.widget()
+                    if w is not None and not isinstance(w, QWidget):
+                        w = None  # a stale spacer wrapper (macOS): no widget
+                    if w is not None and not w.isVisible():
+                        continue
+                    if w is not None and any(f.property('hig_settings') for f in w.findChildren(QFormLayout)):
+                        nested = True  # a page holding its own rows: those count instead
+                        break
+                    if isinstance(w, QLabel) and not w.text().strip() and w.pixmap().isNull():
+                        cont = cont or role == QFormLayout.ItemRole.LabelRole
+                        continue  # an empty title / an empty status line
+                    if role == QFormLayout.ItemRole.SpanningRole and (
+                            _slider_only(it) or (w is not None and w.property('hig_hint'))):
+                        cont = True  # a slider / the hint under the field above
+                    g = it.geometry()
+                    if g.height() <= 0:
+                        continue
+                    shown = True
+                    rect = g if rect is None else rect.united(g)
+                if nested or not shown:
+                    continue
+                lab = form.itemAt(r, QFormLayout.ItemRole.LabelRole)
+                lw = lab.widget() if lab is not None else None
+                if isinstance(lw, QLabel) and lw.text().startswith(' '):
+                    cont = True  # an indented title ('  최소') belongs to the row above
+                if form.itemAt(r, QFormLayout.ItemRole.LabelRole) is None \
+                        and form.itemAt(r, QFormLayout.ItemRole.SpanningRole) is None:
+                    cont = True  # addRow('', slider): a field without a title follows the row above
+                rows.append((rect.translated(off), cont, _row_group(form, r)))
+        rows.sort(key=lambda t: t[0].top())
+        for (a, _c, ga), (b, cont, gb) in zip(rows, rows[1:]):
+            if cont or (ga and ga == gb) or b.top() <= a.bottom():
+                continue  # rows grouped by meaning: no line inside the group
+            out.append(((a.bottom() + 1 + b.top()) // 2, x0, x1))
+        return out
+
+    def paintEvent(self, _ev):
+        from PySide6.QtGui import QPen  # noqa: PLC0415
+
+        lines = self.lines()  # measured before painting: a failure leaves no active painter
+        p = QPainter(self)
+        try:
+            p.setPen(QPen(color('separator'), 0))  # hairline: one device pixel
+            for y, a, b in lines:
+                p.drawLine(a, y, b, y)
+        finally:
+            p.end()
 
 
 def separator() -> QFrame:
@@ -429,11 +786,14 @@ def _apply_separator(line: QFrame):
 # ---- destructive actions --------------------------------------------------
 
 def destructive(button: QAbstractButton) -> QAbstractButton:
-    """Button --plain --destructive: no fill, red label (states-and-interaction.md)."""
+    """Button variant ``destructive`` = hig-delete: red squircle (radius 8)
+    with the trash glyph, red label (design system, v0.75)."""
     button.setProperty(_DESTRUCTIVE, True)
     if isinstance(button, QPushButton):
-        button.setFlat(True)
         button.setAutoDefault(False)
+        if button.icon().isNull():
+            from . import hig_widgets  # noqa: PLC0415
+            button.setIcon(hig_widgets.icon('trash', 14, 'red'))
     _apply_destructive(button)
     return button
 
@@ -447,26 +807,16 @@ def _apply_destructive(button: QAbstractButton):
 
 def confirm_destructive(parent, title: str, text: str, action: str,
                         info: str = '') -> bool:
-    """Alert for an action that cannot be undone: the title names the object,
-    the default (Return) and Escape button is 취소, the action is red."""
-    box, act = destructive_alert(parent, title, text, action, info)
-    box.exec()
-    return box.clickedButton() is act
+    """Alert for an action that cannot be undone (Window variant ``alert``,
+    ``ui.dialogs``): 취소 is the default and the Escape button."""
+    from .ui import dialogs  # noqa: PLC0415
+    return dialogs.confirm_destructive(parent, title, text, action, info)
 
 
 def destructive_alert(parent, title: str, text: str, action: str, info: str = ''):
     """The confirmation alert of :func:`confirm_destructive` (not shown)."""
-    box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Icon.Warning)
-    box.setWindowTitle(title)
-    box.setText(text)
-    box.setInformativeText(info or '이 작업은 되돌릴 수 없습니다.')
-    cancel = box.addButton('취소', QMessageBox.ButtonRole.RejectRole)
-    act = box.addButton(action, QMessageBox.ButtonRole.DestructiveRole)
-    _apply_destructive(act)
-    box.setDefaultButton(cancel)
-    box.setEscapeButton(cancel)
-    return box, act
+    from .ui import dialogs  # noqa: PLC0415
+    return dialogs.destructive_alert(parent, title, text, action, info)
 
 
 # ---- status ---------------------------------------------------------------
@@ -548,9 +898,10 @@ class _Polisher(QObject):
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Type.Polish and isinstance(obj, QAbstractSpinBox) \
                 and not obj.property('hig_num'):
-            # NumberInput: digits end-aligned (tabular figures come with the font)
+            # stepper: the value starts at the leading edge (owner rule
+            # 2026-11-04), the arrows sit at the end
             obj.setProperty('hig_num', True)
-            obj.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            obj.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             # NumberInput width: digits + 2 (72–96 px); the field still grows
             # to its size hint when the pane is wide enough
             if not obj.minimumWidth():
@@ -573,6 +924,13 @@ class _Polisher(QObject):
                 and not obj.property('hig_sel') and not obj.minimumWidth():
             obj.setProperty('hig_sel', True)
             obj.setMinimumWidth(SELECT_MIN_W)  # can shrink in a narrow pane
+            if not obj.isEditable():
+                # Select component: a borderless pop-up as wide as its longest
+                # choice, never stretched like a field
+                from PySide6.QtWidgets import QSizePolicy  # noqa: PLC0415
+
+                obj.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+                obj.setSizePolicy(QSizePolicy.Policy.Maximum, obj.sizePolicy().verticalPolicy())
         if ev.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow() \
                 and not obj.property('hig_polished'):
             obj.setProperty('hig_polished', True)
@@ -581,15 +939,28 @@ class _Polisher(QObject):
                 from . import glass  # noqa: PLC0415
 
                 glass.attach(obj)
-                _apply_sheet(QApplication.instance())  # see-through panes, or opaque fallback
+                # see-through panes, or opaque fallback; widgets that picked a
+                # region colour before the glass came up (the canvas view)
+                # take the glass one now, so a region shows one colour
+                refresh_regions()
         return False
 
 
+def refresh_regions():
+    app = QApplication.instance()
+    if app is None:
+        return
+    _apply_sheet(app)
+    for w in app.allWidgets():
+        if hasattr(w, 'refresh_theme') and not w.property('hig_icon'):
+            w.refresh_theme()
+
+
 def align_forms(root: QWidget):
-    trailing = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    # dialogs too: titles at the leading edge, controls at the row end
     for form in root.findChildren(QFormLayout):
-        if form.rowWrapPolicy() == QFormLayout.RowWrapPolicy.DontWrapRows:
-            form.setLabelAlignment(trailing)
+        if not form.property('hig_settings'):
+            settings_rows(form)
 
 
 def refresh():
@@ -630,6 +1001,8 @@ def apply(app: QApplication):
     palette, the body font (13 px, typography-desktop.md) and the component
     style sheet of `hig_style` on every platform, so macOS and Windows show
     the same design system components."""
+    from . import i18n  # noqa: PLC0415
+    i18n.ensure_wrapping()  # long check boxes wrap in a 360 inspector
     global _custom_palette, _polisher, _body_font
     if not app.property('hig_applied'):
         app.setProperty('hig_applied', True)
@@ -662,3 +1035,15 @@ def prominent(button: QPushButton) -> QPushButton:
     """Button --prominent: the accent-filled main action (one, at most two, a screen)."""
     button.setProperty('hig_prominent', True)
     return button
+
+
+# ---- windows the app opens: the Window component lives in ``cytosol.ui`` ----
+WINDOW_RADIUS = 18  # --hig-r-window (Desktop)
+WINDOW_SHADOW = 32  # room around the panel for the float shadow
+
+
+def __getattr__(name):  # RoundedDialog / ask moved to the component library (v0.75)
+    if name in ('RoundedDialog', 'ask'):
+        from .ui import window  # noqa: PLC0415
+        return getattr(window, name)
+    raise AttributeError(name)

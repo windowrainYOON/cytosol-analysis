@@ -36,13 +36,42 @@ ICONS = {
     'trash': ('<path d="M4 7h16M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6 7l.8 12a1.6 1.6 0 0 '
               '0 1.6 1.5h7.2a1.6 1.6 0 0 0 1.6-1.5L18 7"/><path d="M10 11v6M14 11v6"/>'),
     'xmark': '<path d="M6 6l12 12M18 6 6 18"/>',
+    'play': '<path d="M8 5.5v13l10.5-6.5z" stroke-linejoin="round"/>',
+    'pause': '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
     'folder': ('<path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.2l2 2.2H18a2.5 2.5 0 0 1 2.5 2.5v7.8A2.5 '
                '2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5z"/>'),
     'zoom.region': ('<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v3M4 15v4a1 1 0 0 0 1 1h3"/>'
                     '<circle cx="14.5" cy="14.5" r="3.6"/><path d="M17.2 17.2 20.5 20.5"/>'),
     'fit': '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1.5"/>',
+    'arrow.counterclockwise': '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4 4v4.5h4.5"/>',
+    'crop': ('<path d="M7 3v12.5A1.5 1.5 0 0 0 8.5 17H21"/>'
+             '<path d="M3 7h12.5A1.5 1.5 0 0 1 17 8.5V21"/>'),
     'tray.and.arrow.down': ('<path d="M12 3.5V14M8.3 10.3 12 14l3.7-3.7"/><path d="M4.5 13.5v4A2.5 '
                             '2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5v-4"/>'),
+    # HIG standard symbols (icons.json) used by the ROI editing tools
+    'scissors': ('<circle cx="6.5" cy="6.5" r="2.7"/><circle cx="6.5" cy="17.5" r="2.7"/>'
+                 '<path d="M8.6 8.2 20 18M8.6 15.8 20 6"/>'),
+    'plus.circle': '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>',
+    'arrow.uturn.backward': '<path d="M8.5 5.5 4 10l4.5 4.5"/><path d="M4 10h10a5 5 0 0 1 0 10h-4"/>',
+    'arrow.uturn.forward': '<path d="M15.5 5.5 20 10l-4.5 4.5"/><path d="M20 10H10a5 5 0 0 0 0 10h4"/>',
+    'chevron.up.chevron.down': '<path d="m7.5 9.5 4.5-4.5 4.5 4.5M7.5 14.5l4.5 4.5 4.5-4.5"/>',
+    # not in the set: drawn on the same 24 px grid and stroke
+    'minus.circle': '<circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/>',
+    'cursorarrow': '<path d="M6.5 4.5 18 11.2l-5 1.4-2.4 5.1z"/><path d="M13 12.6 17 17"/>',
+    'plus.square.dashed': ('<rect x="4" y="4" width="16" height="16" rx="3.5" stroke-dasharray="3 2.4"/>'
+                           '<path d="M12 8.5v7M8.5 12h7"/>'),
+    'arrow.triangle.merge': ('<path d="M6 4v3.5a5 5 0 0 0 2 4L12 14.5V20"/><path d="M18 4v3.5a5 5 0 0 1-2 4'
+                             'L12 14.5"/><path d="M9.5 17.5 12 20l2.5-2.5"/>'),
+    'number': '<path d="M10 4 8 20M16 4l-2 16M4.5 9h15M4 15h15"/>',
+    # canvas view icons (v0.73): line profile / sections / 3D projection
+    'line.profile': ('<path d="M4 19 20 5"/><circle cx="4" cy="19" r="1.8"/>'
+                     '<circle cx="20" cy="5" r="1.8"/>'),
+    'section.xyz': ('<rect x="3.5" y="3.5" width="12" height="12" rx="1.5"/>'
+                    '<path d="M18.5 3.5v12M3.5 18.5h12M9.5 3.5v12M3.5 9.5h12"/>'),
+    'ruler': ('<rect x="2.5" y="8" width="19" height="8" rx="1.5"/>'
+              '<path d="M6 8v3.2M9.5 8v2M13 8v3.2M16.5 8v2"/>'),
+    'cube': ('<path d="M12 3.2 19.8 7.6v8.8L12 20.8l-7.8-4.4V7.6z"/>'
+             '<path d="M4.2 7.6 12 12l7.8-4.4M12 12v8.8"/>'),
 }
 
 
@@ -77,9 +106,11 @@ class IconButton(QToolButton):
     """Toolbar icon button (desktop): 28 × 28 with a 16 px glyph, always with a
     tool tip; the same command also lives in a menu or a shortcut."""
 
-    def __init__(self, glyph: str, tip: str, checkable: bool = False, parent=None):
+    def __init__(self, glyph: str, tip: str, checkable: bool = False, parent=None,
+                 token: str = 'label'):
         super().__init__(parent)
         self.setProperty('hig_icon', glyph)
+        self.setProperty('hig_icon_token', token)  # 'red' for a destructive action
         self.setToolTip(tip)
         self.setAccessibleName(tip.split('\n')[0])
         self.setCheckable(checkable)
@@ -88,7 +119,24 @@ class IconButton(QToolButton):
         self.refresh_icon()
 
     def refresh_icon(self):
-        self.setIcon(icon(self.property('hig_icon')))
+        self.setIcon(icon(self.property('hig_icon'), 16, self.property('hig_icon_token') or 'label'))
+
+
+def icon_group(*buttons) -> QWidget:
+    """Icon buttons on one capsule (toolbar group: gap 2 inside)."""
+    from PySide6.QtWidgets import QHBoxLayout  # noqa: PLC0415
+
+    cap = QWidget()
+    cap.setObjectName('hig_capsule')
+    cap.setProperty('hig_no_reflow', True)
+    cap.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    lay = QHBoxLayout(cap)
+    lay.setContentsMargins(3, 3, 3, 3)
+    lay.setSpacing(2)
+    for b in buttons:
+        lay.addWidget(b)
+    cap.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+    return cap
 
 
 # ---- chip tabs ------------------------------------------------------------------
@@ -100,6 +148,7 @@ class Chip(QAbstractButton):
     closeClicked = Signal()
     H = 26
     PAD = 10
+    DOT = 7
     X = 14  # close glyph size
 
     def __init__(self, text: str, closable: bool, parent=None):
@@ -108,6 +157,7 @@ class Chip(QAbstractButton):
         self.setCheckable(True)
         self.setAutoExclusive(False)
         self.closable = closable
+        self.badge = False  # red dot: the tab has measured data (v0.64)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setMouseTracking(True)
@@ -121,7 +171,10 @@ class Chip(QAbstractButton):
 
     def sizeHint(self):
         fm = QFontMetrics(self._font())
-        w = fm.horizontalAdvance(self.text()) + 2 * self.PAD
+        from .i18n import tr
+        w = fm.horizontalAdvance(tr(self.text())) + 2 * self.PAD
+        if self.badge:
+            w += self.DOT + 4
         if self.closable:
             w += self.X + 2
         return QSize(w, self.H)
@@ -163,8 +216,17 @@ class Chip(QAbstractButton):
         qp.setFont(self._font())
         qp.setPen(fg)
         tr = QRectF(self.PAD, 0, self.width() - 2 * self.PAD
-                    - ((self.X + 2) if self.closable else 0), self.H)
+                    - ((self.X + 2) if self.closable else 0) - ((self.DOT + 4) if self.badge else 0), self.H)
         qp.drawText(tr, Qt.AlignmentFlag.AlignCenter, self.text())
+        if self.badge:
+            d = QRectF(tr.right() + 4, (self.H - self.DOT) / 2, self.DOT, self.DOT)
+            if self.isChecked():
+                qp.setBrush(theme.color('on-accent'))
+                qp.setPen(Qt.PenStyle.NoPen)
+                qp.drawEllipse(d.adjusted(-1.5, -1.5, 1.5, 1.5))
+            qp.setBrush(theme.color('red'))
+            qp.setPen(Qt.PenStyle.NoPen)
+            qp.drawEllipse(d)
         if self.closable:
             x = self._x_rect()
             token = 'on-accent' if self.isChecked() else 'label-secondary'
@@ -209,6 +271,35 @@ class ChipTabs(QTabWidget):
     def _chips(self) -> list[Chip]:
         return [self._flow.itemAt(i).widget() for i in range(self._flow.count())]
 
+    def set_badge(self, index, on, tip=''):
+        """A red dot on the chip of tab `index` (it has measured data); the
+        tool tip lists the tables."""
+        badges = self.__dict__.setdefault('_badges', {})
+        page = self.widget(index)
+        old = badges.get(page)
+        new = tip if on else None
+        if old == new:
+            return
+        if on:
+            badges[page] = tip
+        else:
+            badges.pop(page, None)
+        chips = self._chips()
+        if 0 <= index < len(chips):
+            self._badge_chip(chips[index], page)
+            self._flow.invalidate()
+
+    def badge(self, index) -> bool:
+        return self.widget(index) in self.__dict__.get('_badges', {})
+
+    def _badge_chip(self, chip, page):
+        tip = self.__dict__.get('_badges', {}).get(page)
+        chip.badge = tip is not None
+        base = '우클릭 또는 ×: 탭 닫기' if chip.closable else ''
+        chip.setToolTip('\n'.join(x for x in (tip, base) if x))
+        chip.updateGeometry()
+        chip.update()
+
     def _rebuild(self):
         while self._flow.count():
             w = self._flow.takeAt(0).widget()
@@ -226,6 +317,7 @@ class ChipTabs(QTabWidget):
             chip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             chip.customContextMenuRequested.connect(
                 lambda pos, c=chip, p=page: self._menu(c, p, pos))
+            self._badge_chip(chip, page)
             self._flow.addWidget(chip)
             chip.show()
         self._sync()
@@ -252,29 +344,27 @@ class ChipTabs(QTabWidget):
 
 
 class _PaneHandle(QSplitterHandle):
-    """Splitter handle between two regions.  No line (RegionLayout: the tone
-    difference is the border): it is painted as the canvas surface, and the
-    handle after the sidebar starts the sidebar's shade on the canvas."""
+    """Splitter handle between two regions: the gap between the floating
+    boxes, painted as the window's own layer (the sidebar's surface)."""
 
     def paintEvent(self, _ev):
         qp = QPainter(self)
-        qp.fillRect(self.rect(), theme.region_color('canvas'))
-        sp = self.splitter()
-        a = theme.region_shade()
-        if a > 0 and sp.indexOf(self) == 1:
-            qp.fillRect(self.rect(), theme.shade_gradient(0, a))
+        qp.fillRect(self.rect(), theme.region_color('sidebar'))
         qp.end()
 
 
 class PaneSplitter(QSplitter):
-    """The main window's Sidebar | Canvas | Inspector splitter (9 px grab
-    area per the SplitView component, nothing drawn but the surfaces)."""
+    """The main window's Sidebar | Canvas | Inspector splitter: the canvas
+    and inspector boxes float BOX_GAP from each other and the window edge."""
 
-    HANDLE_W = 6
+    HANDLE_W = theme.BOX_GAP
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.setHandleWidth(self.HANDLE_W)
+        g = theme.BOX_GAP
+        self.setContentsMargins(0, g, g, g)
+        self.setAutoFillBackground(False)
 
     def createHandle(self):
         return _PaneHandle(self.orientation(), self)

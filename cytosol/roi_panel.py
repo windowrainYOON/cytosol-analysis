@@ -29,15 +29,17 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QSlider,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from . import theme
+from . import hig_widgets, theme
+from . import ui
 from .cellroi import (
     CellRois,
     RoiParams,
@@ -47,7 +49,9 @@ from .cellroi import (
     image_size_range,
     nucleus_signal,
     merged_preview,
+    is_ri,
     segment_cells,
+    segment_ht_cells,
     threshold_cells,
 )
 from .imageid import roi_id
@@ -61,6 +65,8 @@ EDGE_LABELS = [
     ('keep', '그대로 두기'),
 ]
 STATUS_KO = {'ok': '', 'edge-trimmed': '프레임 안쪽으로 자름', 'edge': '프레임에 걸침'}
+TOOL_ICONS = {'select': 'cursorarrow', 'add': 'plus.circle', 'sub': 'minus.circle',
+              'new': 'plus.square.dashed', 'cut': 'scissors'}
 TOOLS = [
     ('select', '선택/이동', 'V', '클릭: 세포 선택, Shift+클릭: 여러 세포 선택 (합치기), '
      'Option(Alt)+드래그: 선을 그어 자르기, 드래그: 화면 이동'),
@@ -98,6 +104,9 @@ def guess_roles(item: ImageItem) -> dict:
                 break
     others = [i for i in range(len(item.channels)) if i != nuc]
     return {'nuc': nuc, 'bg': others[0] if others else 0}
+
+
+from .ui.page_stack import _ModePages  # noqa: E402,F401  (component library)
 
 
 class RoiPanel(QWidget):
@@ -201,6 +210,7 @@ class RoiPanel(QWidget):
         self._size_jobs = set()  # keys being estimated in the background
         self.sizesDone.connect(self._sizes_finished)
         self.fit_size = QCheckBox('붙은 세포를 크기 범위에 맞게 나누기 · 합치기')
+        self.fit_size.setChecked(True)  # 검출 자동화: on (owner 2026-11-04)
         self.fit_size.setToolTip(
             '최대보다 큰 덩어리는 세포 사이 어두운 골을 따라 범위에 맞는 개수로 나누고, '
             '최소보다 작은 조각은 경계가 가장 약한 이웃과 합칩니다 (합친 크기가 범위에 더 맞을 때만). '
@@ -226,6 +236,7 @@ class RoiPanel(QWidget):
         self.edge_combo = QComboBox()
         for key, text in EDGE_LABELS:
             self.edge_combo.addItem(text, key)
+        self.edge_combo.setCurrentIndex(max(0, self.edge_combo.findData('exclude')))  # owner 2026-11-04
         self.edge_margin = QDoubleSpinBox()
         self.edge_margin.setRange(0.1, 100)
         self.edge_margin.setValue(RoiParams.edge_margin_um)
@@ -245,22 +256,31 @@ class RoiPanel(QWidget):
         # 자동 sub-tab: the full pipeline (manual thresholds feed into it)
         auto = QWidget()
         dl = QFormLayout(auto)
-        row = QHBoxLayout()
-        row.addWidget(self.sat, 1)  # [value][자동] like every other value row
-        row.addWidget(self.sat_auto)
-        dl.addRow('배경 포화값', row)
+        # 검출 자동화 (owner request 2026-11-04): one switch for the whole
+        # detection; the per-value 자동 check boxes stay as hidden state
+        # (projects, batch): on = the value is the automatic one.  Each value
+        # row has a reset glyph shown while the value is the user's own.
+        self._auto_rows = []  # (자동 state box, form, row holder, reset button, editors)
+        self._details = []  # (form, row widget): hidden while 검출 자동화 is on, closed
+        dl.addRow('배경 포화값', self._auto_field(dl, self.sat_auto, self.sat))
         dl.addRow(self.input_view)
-        for key, t in self.thr.items():
-            row = QHBoxLayout()
-            row.addWidget(t['spin'], 1)
-            row.addWidget(t['auto'])
-            dl.addRow(t['label'], row)
-            dl.addRow('', t['slider'])
+        for key, t in self.thr.items():  # title – slider – value
+            h = self._auto_field(dl, t['auto'], t['spin'], slider=t['slider'])
+            dl.addRow(t['label'], h)
+            self._details.append((dl, h))
         dl.addRow(self.thr_view)
-        dl.addRow('스무딩', self._with_auto(self.smooth))
+        h_smooth = self._auto_field(dl, self.val_auto[self.smooth], self.smooth)
+        dl.addRow('스무딩', h_smooth)
         dl.addRow(self.fit_size)
         dl.addRow(self.neck_cut)  # its width on a row of its own: the pane stays narrow
-        dl.addRow('목 폭 ≤', self._with_auto(self.neck_max))
+        h_neck = self._auto_field(dl, self.val_auto[self.neck_max], self.neck_max)
+        dl.addRow('목 폭 ≤', h_neck)
+        self._details += [(dl, self.thr_view), (dl, h_smooth), (dl, self.fit_size),
+                          (dl, self.neck_cut), (dl, h_neck)]
+        # rows that belong together: no hairline between them (owner rule 2026-11-04)
+        theme.group_rows(self.sat, self.input_view)
+        theme.group_rows(*(t['spin'] for t in self.thr.values()), self.thr_view)
+        theme.group_rows(self.neck_cut, self.neck_max)
 
         # 수동 sub-tab: threshold only (at or above = ROI, below = discarded)
         manual = QWidget()
@@ -281,32 +301,56 @@ class RoiPanel(QWidget):
             spin.valueChanged.connect(lambda _, k=key: self._man_spin(k))
             slider.valueChanged.connect(lambda v, k=key: self._man_slider(k, v))
             self.man[key] = {'spin': spin, 'slider': slider, 'range': (0.0, 1.0)}
-            ml.addRow(label, spin)
-            ml.addRow('', slider)
+            ml.addRow(label, theme.slider_field(slider, spin))
         self.last_seconds = 0.0  # time the last detection took
         self.last_sizes = None  # size ranges the last detection used, when set per image
         self.man_view = QCheckBox('threshold 영역 미리보기 (노랑: 세포, 파랑: 핵)')
         self.man_view.setChecked(True)
         self.man_view.toggled.connect(lambda _: self.win.update_preview())
         ml.addRow(self.man_view)
+        theme.group_rows(*(m['spin'] for m in self.man.values()), self.man_view)
 
-        self.mode_tabs = QTabWidget()
-        self.mode_tabs.addTab(auto, '자동')
-        self.mode_tabs.addTab(manual, '수동 (threshold)')
+        # 자동 / 수동 (threshold) stay two separate pages (owner rule
+        # 2026-10-27); the choice between them is a 자동 switch (2026-11-04)
+        # and only the chosen page is shown
+        self.mode_tabs = _ModePages()  # page 0 자동, 1 수동 (threshold)
+        self.mode_tabs.addWidget(auto)
+        self.mode_tabs.addWidget(manual)
         self.mode_tabs.currentChanged.connect(self._mode_changed)
+        self._mode_auto = QCheckBox('자동')
+        self._mode_auto.setChecked(True)
+        self._mode_auto.setToolTip('켜면 자동 검출(전체 파이프라인), 끄면 수동 threshold '
+                                   '(threshold 이상 = ROI, 아래 = 버림)입니다.')
+        self._mode_auto.toggled.connect(lambda on: self.mode_tabs.setCurrentIndex(0 if on else 1))
+        self._mode_auto.hide()  # state only: the choice is the 검출 방식 pop-up
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(['자동 검출 (파이프라인)', 'threshold만'])
+        self.mode_combo.setToolTip('자동 검출: 전체 파이프라인 (threshold, 분할, 스무딩, 크기 범위).\n'
+                                   'threshold만: threshold 이상 = ROI, 아래 = 버림 (그 밖에는 아무것도 하지 않음).')
+        self.mode_combo.currentIndexChanged.connect(self.mode_tabs.setCurrentIndex)
+        self.mode_tabs.currentChanged.connect(self._mode_page)
+        self.detect_auto = theme.switch(QCheckBox(''))
+        self.detect_auto.setProperty('hig_auto_choice', True)
+        self.detect_auto.setChecked(True)
+        self.detect_auto.setToolTip(
+            '켜면 검출의 세부 값(threshold, 스무딩, 목 폭, 크기 범위, 경계 여백)을 이미지마다 자동으로 '
+            '정하고 숨깁니다. 세부 설정…에서 값을 고치면 그 값만 직접 쓰고 나머지는 자동 값을 씁니다.\n'
+            '끄면 모든 값을 보여 주고 직접 정합니다 (처음 값 = 지금의 자동 값).')
+        self.detect_auto.toggled.connect(lambda _: self._detail_rows())
+        self.detect_auto.clicked.connect(self._detect_auto_clicked)
+        self._details_open = False
+        self._bulk = False  # set while values change together (no 'edited' marks)
+        self._mode_page(0)
 
         det = QGroupBox('ROI 검출')
         top = QVBoxLayout(det)
+        mf = QFormLayout()
+        mf.addRow('검출 자동화', self.detect_auto)
+        mf.addRow('검출 방식', self.mode_combo)
+        top.addLayout(mf)
         top.addWidget(self.mode_tabs)
         dl = QFormLayout()
         top.addLayout(dl)
-
-        def span(a, b):
-            row = QHBoxLayout()
-            row.addWidget(a, 1)
-            row.addWidget(QLabel('–'))
-            row.addWidget(b, 1)
-            return row
 
         # a log-scale slider under every size field (1 µm² … 100 000 µm²; the
         # right end of a maximum slider = no limit)
@@ -320,17 +364,33 @@ class RoiPanel(QWidget):
             self._size_sync(spin)
         for box, label, lo, hi in ((self.size_auto, '세포 크기', self.min_cell, self.max_cell),
                                    (self.nuc_size_auto, '핵 크기', self.min_nuc, self.max_nuc)):
-            row = span(lo, hi)
-            row.addWidget(box)
-            dl.addRow(label, row)
-            row = span(self._size_sliders[lo], self._size_sliders[hi])
-            row.addSpacing(box.sizeHint().width())
-            dl.addRow('', row)
-            for w in (lo, hi):  # automatic: the fields only show the range in use
-                w.setEnabled(not box.isChecked())
-                self._size_sliders[w].setEnabled(not box.isChecked())
+            box.hide()  # state only (검출 자동화)
+            for w, end in ((lo, '최소'), (hi, '최대')):
+                h = self._auto_field(dl, box, w, slider=self._size_sliders[w], editors=(lo, hi))
+                dl.addRow(f'{label} {end}', h)
+                self._details.append((dl, h))
         dl.addRow('프레임에 걸친 세포', self.edge_combo)
-        dl.addRow('안쪽 경계 여백', self._with_auto(self.edge_margin))
+        h_edge = self._auto_field(dl, self.val_auto[self.edge_margin], self.edge_margin)
+        dl.addRow('안쪽 경계 여백', h_edge)
+        self._details.append((dl, h_edge))
+        theme.group_rows(self.edge_combo, self.edge_margin)
+        # 세부 설정… : shows the automatic values (editable) while 검출 자동화 is on
+        self.details_btn = QPushButton('세부 설정…')
+        self.details_btn.setToolTip('자동으로 정한 세부 값(threshold, 스무딩, 목 폭, 크기 범위, 경계 여백)을 '
+                                    '보여 줍니다. 고친 값만 직접 쓰고, 고치지 않은 값은 자동 값을 씁니다.')
+        self.details_btn.clicked.connect(lambda: self.set_details_open(not self._details_open))
+        self.details_note = QLabel('고치지 않은 값은 자동 값을 씁니다')
+        theme.hint(self.details_note)
+        self._details_row = QWidget()
+        self._details_row.setProperty('hig_no_reflow', True)
+        drl = QHBoxLayout(self._details_row)
+        drl.setContentsMargins(0, 0, 0, 0)
+        drl.addWidget(self.details_note)
+        drl.addStretch(1)
+        drl.addWidget(self.details_btn)
+        self.details_btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        dl.addRow(self._details_row)
+        self._details_form = dl
         run_one = theme.prominent(QPushButton('ROI 검출 (현재 이미지)'))
         run_one.clicked.connect(self.detect_current)
         run_all = QPushButton('모든 이미지')
@@ -372,31 +432,32 @@ class RoiPanel(QWidget):
         # editing
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
+        # icon buttons (owner request 2026-11-04): the name, key and help
+        # appear on hover; the same commands keep their shortcuts
         tools = QHBoxLayout()
+        tools.setSpacing(8)
         self.tool_btns = {}
         for key, text, sc, tip in TOOLS:
-            b = QPushButton(f'{text} ({sc})')
-            b.setCheckable(True)
-            b.setToolTip(tip)
+            b = hig_widgets.IconButton(TOOL_ICONS[key], f'{text} ({sc})\n{tip}', checkable=True)
             self.tool_group.addButton(b)
-            tools.addWidget(b)
             self.tool_btns[key] = b
             b.toggled.connect(lambda on, k=key: on and self.set_tool(k))
             QShortcut(QKeySequence(sc), win, activated=lambda k=key: self.tool_btns[k].setChecked(True))
         self.tool_btns['select'].setChecked(True)
-        merge_btn = QPushButton('합치기 (M)')
-        merge_btn.setToolTip('Shift+클릭으로 고른 세포들을 하나로 합칩니다. 떨어져 있으면 사이 틈(3 µm 이하)을 '
-                             '메워 잇고, 가까운 핵 조각도 하나로 잇습니다.')
+        merge_btn = hig_widgets.IconButton(
+            'arrow.triangle.merge', '합치기 (M)\nShift+클릭으로 고른 세포들을 하나로 합칩니다. 떨어져 있으면 '
+            '사이 틈(3 µm 이하)을 메워 잇고, 가까운 핵 조각도 하나로 잇습니다.')
         merge_btn.clicked.connect(self.merge_selected)
         QShortcut(QKeySequence('M'), win, activated=self.merge_selected)
-        del_btn = theme.destructive(QPushButton('선택 세포 삭제'))  # undo: 되돌리기
-        del_btn.setToolTip('선택한 세포 ROI를 지웁니다 (Delete). 되돌리기(Ctrl/⌘+Z)로 복구합니다.')
+        del_btn = hig_widgets.IconButton(  # destructive, undo: 되돌리기
+            'trash', '선택 세포 삭제 (Delete)\n선택한 세포 ROI를 지웁니다. 되돌리기(Ctrl/⌘+Z)로 복구합니다.',
+            token='red')
         del_btn.clicked.connect(self.delete_selected)
-        undo_btn = QPushButton('되돌리기')
+        undo_btn = hig_widgets.IconButton('arrow.uturn.backward', '되돌리기 (Ctrl/⌘+Z)')
         undo_btn.clicked.connect(self.undo)
-        redo_btn = QPushButton('다시 실행')
+        redo_btn = hig_widgets.IconButton('arrow.uturn.forward', '다시 실행 (Ctrl/⌘+Shift+Z)')
         redo_btn.clicked.connect(self.redo)
-        renum_btn = QPushButton('번호 다시 매기기')
+        renum_btn = hig_widgets.IconButton('number', '번호 다시 매기기\n세포 번호를 위에서 아래, 왼쪽에서 오른쪽 순서로 다시 붙입니다.')
         renum_btn.clicked.connect(self.renumber)
         QShortcut(QKeySequence.StandardKey.Undo, win, activated=self.undo)
         QShortcut(QKeySequence.StandardKey.Redo, win, activated=self.redo)
@@ -415,18 +476,20 @@ class RoiPanel(QWidget):
         self.cell_list.currentRowChanged.connect(self._list_selected)
         ed = QGroupBox('확인 · 수정')
         el = QVBoxLayout(ed)
+        # one toolbar row: drawing tools | edit actions | history, the
+        # destructive delete set apart at the end
+        tools.addWidget(hig_widgets.icon_group(*(self.tool_btns[k] for k, *_ in TOOLS)))
+        tools.addWidget(hig_widgets.icon_group(merge_btn, renum_btn))
+        tools.addWidget(hig_widgets.icon_group(undo_btn, redo_btn))
+        tools.addStretch()
+        tools.addWidget(hig_widgets.icon_group(del_btn))
         el.addLayout(tools)
-        row = QHBoxLayout()
-        row.addWidget(merge_btn)
-        row.addWidget(del_btn)
-        row.addWidget(undo_btn)
-        row.addWidget(redo_btn)
-        el.addLayout(row)
+        self.edit_buttons = {'merge': merge_btn, 'delete': del_btn, 'undo': undo_btn,
+                             'redo': redo_btn, 'renumber': renum_btn}
         row = QHBoxLayout()
         row.addWidget(self.show_rois)
         row.addWidget(self.show_nuc)
         row.addStretch()
-        row.addWidget(renum_btn)
         el.addLayout(row)
         el.addWidget(self.cell_list, 1)
         hint = QLabel('세포를 클릭해 선택한 뒤 더하기/빼기로 영역을 그리세요. '
@@ -523,14 +586,118 @@ class RoiPanel(QWidget):
         win.canvas.cellShiftClicked.connect(self._canvas_shift_click)
         win.canvas.roi_edit_active = lambda: self.win.tab_current('roi_tab') and self.cells is not None
         win.canvas.lassoDrawn.connect(self._lasso)
+        self._detail_rows()  # 검출 자동화 on: detail rows behind 세부 설정
 
     # ---- helpers --------------------------------------------------------
 
-    def _with_auto(self, spin):
-        row = QHBoxLayout()
-        row.addWidget(spin, 1)
-        row.addWidget(self.val_auto[spin])
-        return row
+    def _auto_field(self, form, auto, field, slider=None, editors=None):
+        """A value row of 검출 자동화: [reset glyph][slider][field].  `auto`
+        (hidden) says the value is the automatic one; the user's own edit
+        clears it (the reset glyph brings the automatic value back)."""
+        auto.hide()
+        holder = QWidget()
+        holder.setProperty('hig_no_reflow', True)
+        lay = QHBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        reset = hig_widgets.IconButton('arrow.counterclockwise', '자동 값으로 되돌리기')
+        reset.setVisible(False)
+        reset.clicked.connect(lambda: auto.setChecked(True))
+        lay.addWidget(reset)
+        if slider is not None:
+            lay.addWidget(theme.slider_field(slider, field), 1)
+        else:
+            lay.addStretch(1)
+            lay.addWidget(field)
+        editors = tuple(editors or (field,))
+        watched = [field] + ([slider] if slider is not None else [])
+        for w in watched:
+            w.valueChanged.connect(lambda _, a=auto, w=w, e=editors: self._edited(a, w, e))
+        if not any(a is auto for a, *_ in self._auto_rows):
+            auto.toggled.connect(lambda _: self._auto_ui())
+        self._auto_rows.append((auto, form, holder, reset, watched))
+        return holder
+
+    def _edited(self, auto, w, editors):
+        """The user changed a value that was automatic: from now on it is
+        theirs (the other automatic values stay automatic)."""
+        if self._bulk or not auto.isChecked():
+            return
+        if not (w.hasFocus() or (isinstance(w, QSlider) and w.isSliderDown())):
+            return
+        keep = [(e, e.value()) for e in editors]
+        self._bulk = True
+        try:
+            auto.setChecked(False)
+            for e, v in keep:
+                e.setValue(v)
+        finally:
+            self._bulk = False
+        self._auto_ui()
+
+    def _autos(self):
+        seen = []
+        for a, *_ in self._auto_rows:
+            if a not in seen:
+                seen.append(a)
+        return seen
+
+    def _auto_ui(self):
+        """Every value stays editable; a value set by hand while 검출 자동화
+        is on shows its reset glyph and '· 수정됨' after its title."""
+        on = self.detect_auto.isChecked()
+        for auto, form, holder, reset, watched in self._auto_rows:
+            for w in watched:  # (no nucleus channel: no nucleus threshold)
+                w.setEnabled(auto.isEnabled())
+            mine = on and not auto.isChecked()
+            reset.setVisible(mine)
+            lab = form.labelForField(holder)
+            if lab is not None:
+                base = lab.property('hig_base_text') or lab.text()
+                lab.setProperty('hig_base_text', base)
+                lab.setText(f'{base}  · 수정됨' if mine else base)
+
+    def _detect_auto_clicked(self, on):
+        """The user switched 검출 자동화: on = every value automatic again
+        (split / merge and neck cut on, threshold preview off); off = every
+        value the user's own, starting from the automatic ones in use."""
+        self._bulk = True
+        try:
+            for a in self._autos():
+                a.setChecked(on)
+            if on:
+                self.fit_size.setChecked(True)
+                self.neck_cut.setChecked(RoiParams.neck_cut)
+                self.thr_view.setChecked(False)
+        finally:
+            self._bulk = False
+        self._details_open = False
+        self._auto_ui()
+        self._detail_rows()
+        self.live_changed()
+
+    def set_details_open(self, open_):
+        self._details_open = bool(open_)
+        self._detail_rows()
+
+    def _detail_rows(self):
+        """검출 자동화 on: the detail rows only while 세부 설정 is open; off:
+        every row, no 세부 설정 button."""
+        on = self.detect_auto.isChecked()
+        show = (not on) or self._details_open
+        for form, w in self._details:
+            form.setRowVisible(w, show)
+        self._details_form.setRowVisible(self._details_row, on)
+        self.details_btn.setText('세부 설정 숨기기' if self._details_open else '세부 설정…')
+        self.details_note.setVisible(on and self._details_open)
+        self._auto_ui()
+        page = self.mode_tabs.currentWidget()
+        if page is not None and page.layout() is not None:
+            page.layout().invalidate()
+        self.mode_tabs.updateGeometry()
+
+    def details_shown(self) -> bool:
+        return self._details_form.isRowVisible(self._details[0][1]) if self._details else True
 
     def _val_auto(self, spin, default, on):
         spin.setEnabled(not on)
@@ -581,6 +748,17 @@ class RoiPanel(QWidget):
 
     def manual_mode(self) -> bool:
         return self.mode_tabs.currentIndex() == 1
+
+    def _mode_page(self, index):
+        """Only the chosen mode's page takes room; the switch follows the
+        page (projects restore the page)."""
+        self._mode_auto.blockSignals(True)
+        self._mode_auto.setChecked(index == 0)
+        self._mode_auto.blockSignals(False)
+        if hasattr(self, 'mode_combo'):
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(index)
+            self.mode_combo.blockSignals(False)
 
     def _mode_changed(self, _):
         if self.item is not None:
@@ -657,6 +835,8 @@ class RoiPanel(QWidget):
         self.thr['nuc']['auto'].setEnabled(has_nuc)
         if not has_nuc:
             self.thr['nuc']['auto'].setChecked(True)
+        if hasattr(self, '_auto_rows'):
+            self._auto_ui()
 
     def _thr_sync_slider(self, key):
         t = self.thr[key]
@@ -682,14 +862,14 @@ class RoiPanel(QWidget):
             self._thr_show(key, self._auto_thresholds(self.item).get(key))
         t['spin'].setEnabled(on)
         t['slider'].setEnabled(on)
-        if on and not self.thr_view.isChecked():
+        if on and not self.thr_view.isChecked() and not self._bulk:
             self.thr_view.setChecked(True)  # updates the preview
         elif self.show_input():
             self.win.update_preview()
 
     def _thr_spin(self, key):
         self._thr_sync_slider(key)
-        if not self.thr_view.isChecked():
+        if not self.thr_view.isChecked() and not self._bulk:
             self.thr_view.setChecked(True)  # show what the threshold covers
         else:
             self._preview_timer.start()
@@ -835,6 +1015,8 @@ class RoiPanel(QWidget):
         if manual:
             return threshold_cells(bg, nuc, px_um, man_cell,
                                    man_nuc if nuc is not None else None, p)
+        if is_ri(bg):  # HT (RI) channel: cells from RI alone, no nuclei (v0.65)
+            return segment_ht_cells(bg, px_um, p)
         return segment_cells(bg, nuc, px_um, p)
 
     def _run(self, item: ImageItem, roles: dict, p: RoiParams) -> CellRois:
@@ -871,7 +1053,7 @@ class RoiPanel(QWidget):
             it.cells = self._detect(it, self.roles())
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '검출 실패', str(exc))
+            ui.warning(self, '검출 실패', str(exc))
             return
         finally:
             QApplication.restoreOverrideCursor()
@@ -1066,7 +1248,7 @@ class RoiPanel(QWidget):
         """(image, roles) for every image with channels matching src's roles."""
         r = self.roles(src)
         jobs = []
-        for it in self.win.items:
+        for it in self.win.analysis_items():
             bg = match_channel(it, src.channels[r['bg']], r['bg'], like=src)
             nuc = None
             if r['nuc'] is not None:
@@ -1125,6 +1307,13 @@ class RoiPanel(QWidget):
 
     def _show_sizes(self, sizes):
         """Show the range in use (automatic) in the fields."""
+        bulk, self._bulk = self._bulk, True
+        try:
+            self._show_sizes_now(sizes)
+        finally:
+            self._bulk = bulk
+
+    def _show_sizes_now(self, sizes):
         for (lo_w, hi_w), rng in zip(((self.min_cell, self.max_cell), (self.min_nuc, self.max_nuc)),
                                      sizes):
             if rng is not None:
@@ -1147,7 +1336,7 @@ class RoiPanel(QWidget):
         jobs = self._jobs(src)
         edited = [it for it, _ in jobs if it.cells is not None and it is not src]
         if edited:
-            q = QMessageBox.question(
+            q = ui.question(
                 self, 'ROI 다시 검출',
                 f'ROI가 이미 있는 이미지 {len(edited)}개도 새로 검출할까요?\n'
                 '아니오: ROI가 없는 이미지만 검출합니다.',
@@ -1164,7 +1353,7 @@ class RoiPanel(QWidget):
 
             def txt(r):
                 return f"{r[0]:g}–{r[1]:g} µm²" if r[1] else f"{r[0]:g} µm² 이상"
-            q = QMessageBox.question(
+            q = ui.question(
                 self, '크기 범위',
                 f'모든 이미지에 같은 크기 범위를 적용할까요?\n'
                 f'세포 {txt(fixed[0])}, 핵 {txt(fixed[1])}\n\n'
@@ -1177,7 +1366,7 @@ class RoiPanel(QWidget):
         else:
             per_image = self._any_size_auto()
         n, secs, ranges, errors = self.detect_jobs(jobs, per_image, sizes)
-        skipped = len(self.win.items) - len(jobs)
+        skipped = len(self.win.analysis_items()) - len(jobs)
         msg = f'이미지 {n}개에서 ROI를 검출했습니다' + (
             f' (이미지당 평균 {secs / n:.1f}초).' if n else '.')
         if skipped:
@@ -1189,7 +1378,7 @@ class RoiPanel(QWidget):
                                  if self._any_size_auto() else self._image_sizes(src, self.roles(src)))
         self.status(msg)
         if errors:
-            QMessageBox.warning(self, '검출 실패', '\n'.join(errors))
+            ui.warning(self, '검출 실패', '\n'.join(errors))
         self.selected = 0
         self.refresh_list()
         self.win.update_preview()
@@ -1198,7 +1387,7 @@ class RoiPanel(QWidget):
         """Detect the ROIs of (image, roles) jobs (also used by 일괄 분석).
         per_image: each image its own size range; else sizes (None = the
         fields). Returns (images done, seconds, size ranges used, errors)."""
-        prog = QProgressDialog('ROI 검출 중…', '취소', 0, len(jobs), self.win)
+        prog = ui.Progress('ROI 검출 중…', '취소', 0, len(jobs), self.win)
         prog.setWindowModality(Qt.WindowModality.WindowModal)
         errors, n, secs, ranges = [], 0, 0.0, []
         for i, (it, roles) in enumerate(jobs):
@@ -1325,7 +1514,40 @@ class RoiPanel(QWidget):
         c = self._hover_rois
         if c is None or not self._hover:
             return None
-        return self._hover.get(c.label_at(x, y))
+        label = c.label_at(x, y)
+        base = self._hover.get(label)
+        if base is None:
+            return None
+        extra = self.hover_values(label)
+        return (base[0] + ('\n' + extra if extra else ''), base[1])
+
+    HOVER_SKIP = {'group', 'image', 'image_id', 'source', 'timepoint', 'plane', 'roi', 'cell',
+                  'particle_channel', 'particle_intensity_roi', 'status', 'label'}
+
+    def hover_values(self, label) -> str:
+        """The measured values of the ROI under the cursor (the measuring tab
+        shown, its 측정 항목; owner request 2026-11-14 · 값 팝오버)."""
+        box = None
+        for tab, get in (('roi_tab', lambda: self.measure), ('particle_tab', lambda: self.win.particle_panel.measure),
+                         ('intensity_tab', lambda: self.win.intensity_panel.measure),
+                         ('bands_tab', lambda: self.win.bands_panel.bands_measure)):
+            if self.win.tab_current(tab):
+                box = get()
+                break
+        if box is None or not label:
+            return ''
+        rows = [r for r in box.current_rows() if str(r.get('roi', '')) in (f'cell{label}', f'cell{int(label):03d}', str(label))]
+        lines = []
+        for r in rows[:4]:
+            head = str(r.get('region', '') or r.get('band', ''))
+            vals = [f'{k} {v:.4g}' if isinstance(v, float) else f'{k} {v}'
+                    for k, v in r.items() if k not in self.HOVER_SKIP and k != 'region'
+                    and isinstance(v, (int, float))][:4]
+            if vals:
+                lines.append((head + ': ' if head else '') + ' · '.join(vals))
+        if len(rows) > 4:
+            lines.append(f'… {len(rows) - 4}행 더')
+        return '\n'.join(lines)
 
     # ---- editing ----------------------------------------------------------
 
@@ -1638,7 +1860,7 @@ class RoiPanel(QWidget):
     def save_current(self):
         it = self.item
         if it is None or it.cells is None or not len(it.cells):
-            QMessageBox.information(self, 'ROI 저장', '저장할 ROI가 없습니다.')
+            ui.information(self, 'ROI 저장', '저장할 ROI가 없습니다.')
             return
         default = str(it.path.with_name(f'{self._stem(it)}_RoiSet.zip'))
         path, flt = QFileDialog.getSaveFileName(
@@ -1652,7 +1874,7 @@ class RoiPanel(QWidget):
             files = it.cells.save(path, **self._save_kwargs(it))
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
             return
         self.status(f'ROI 파일 {len(files)}개 저장: {Path(files[0]).parent}')
 
@@ -1666,7 +1888,7 @@ class RoiPanel(QWidget):
             return
         other = {i for i in map(roi_id, files) if i and i != it.image_id}
         if other:
-            r = QMessageBox.question(
+            r = ui.question(
                 self, 'ROI 불러오기',
                 f'이 ROI는 다른 이미지(ID {", ".join(sorted(other))})에서 저장된 것입니다.\n'
                 f'현재 이미지 ID: {it.image_id}\n그래도 불러올까요?')
@@ -1678,7 +1900,7 @@ class RoiPanel(QWidget):
             self.load_into(it, files)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '불러오기 실패', str(exc))
+            ui.warning(self, '불러오기 실패', str(exc))
             return
         self.status(f'세포 ROI {len(it.cells)}개 불러옴')
 
@@ -1696,9 +1918,9 @@ class RoiPanel(QWidget):
             self, 'ROI 불러오기', '현재 ROI를 불러온 ROI로 바꿀까요?', '바꾸기')
 
     def save_all(self):
-        items = [it for it in self.win.items if it.cells is not None and len(it.cells)]
+        items = [it for it in self.win.analysis_items() if it.cells is not None and len(it.cells)]
         if not items:
-            QMessageBox.information(self, 'ROI 저장', '저장할 ROI가 없습니다.')
+            ui.information(self, 'ROI 저장', '저장할 ROI가 없습니다.')
             return
         out = QFileDialog.getExistingDirectory(self, 'ROI를 저장할 폴더')
         if not out:
@@ -1721,7 +1943,7 @@ class RoiPanel(QWidget):
         msg = f'이미지 {len(items) - len(errors)}개의 ROI와 cell_rois.csv를 저장했습니다.\n{out}'
         if errors:
             msg += '\n\n실패:\n' + '\n'.join(errors)
-        QMessageBox.information(self, '저장 완료', msg)
+        ui.information(self, '저장 완료', msg)
 
 
 def write_csv(path, rows):

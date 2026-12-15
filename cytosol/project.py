@@ -30,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .crops import polys_of
+
 FORMAT = 'cytosol-viewer-project'
 VERSION = 1
 EXT = '.cyproj'
@@ -70,7 +72,8 @@ def dumps(obj) -> str:
 def _leaf_state(w):
     from PySide6.QtGui import QAction
     from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QAbstractSpinBox,
-                                   QComboBox, QGroupBox, QLineEdit, QTabWidget)
+                                   QComboBox, QGroupBox, QLineEdit, QStackedWidget,
+                                   QTabWidget)
 
     if isinstance(w, QAction):
         return {'checked': w.isChecked()} if w.isCheckable() else None
@@ -81,7 +84,7 @@ def _leaf_state(w):
         return {'index': w.currentIndex(), 'text': w.currentText(), 'data': data}
     if isinstance(w, QLineEdit):
         return {'text': w.text()}
-    if isinstance(w, QTabWidget):  # sub-tabs such as 자동 / 수동
+    if isinstance(w, (QTabWidget, QStackedWidget)):  # pages such as 자동 / 수동
         return {'tab': w.currentIndex()}
     if isinstance(w, (QAbstractSpinBox, QAbstractSlider)) and hasattr(w, 'value'):
         return {'value': w.value()}
@@ -237,6 +240,8 @@ def image_entry(it, base: Path) -> dict:
         't': it.t,
         'luts': [lut.to_dict() for lut in it.luts],
         'crops': [list(map(int, c)) for c in it.crops],
+        'crop_polys': [None if q is None else [list(map(float, xy)) for xy in q]
+                       for q in polys_of(it)],
         'group': it.group,
         'profile_line': list(it.profile_line) if it.profile_line is not None else None,
         'roi_roles': dict(it.roi_roles),
@@ -244,7 +249,17 @@ def image_entry(it, base: Path) -> dict:
         else None,
         'linked': [_rel(Path(f).resolve(), base) for f in it.linked],
         'frap': it.frap.to_dict() if hasattr(it.frap, 'to_dict') else None,
+        'stack': _stack_entry(it, base),
     }
+
+
+def _stack_entry(it, base: Path):
+    spec = getattr(it, 'stack', None)
+    if spec is None:
+        return None
+    from .stacking import rel_sources
+
+    return {'spec': spec.to_dict(), 'sources': rel_sources(spec, base)}
 
 
 def resolve_image(entry: dict, base: Path, search_dirs=()) -> Path | None:
@@ -267,7 +282,7 @@ def resolve_image(entry: dict, base: Path, search_dirs=()) -> Path | None:
 # ---------------------------------------------------------------------------
 
 
-def figure_dict(spec, items, files: dict) -> dict:
+def figure_dict(spec, items, files: dict, prefix: str = 'figure') -> dict:
     """The figure table; external images go to files[name] = array."""
     index = {id(it): i for i, it in enumerate(items)}
     cells = []
@@ -284,7 +299,7 @@ def figure_dict(spec, items, files: dict) -> dict:
                  'level_from': {str(k): spec.find_level_source(v)
                                 for k, v in cell.level_from.items()}}
             if cell.rgb is not None:
-                d['rgb'] = f'figure/{r}_{c}.npy'
+                d['rgb'] = f'{prefix}/{r}_{c}.npy'
                 files[d['rgb']] = np.asarray(cell.rgb, np.float32)
             if cell.zoom_src is not None:
                 pos = spec.find(cell.zoom_src)
@@ -438,6 +453,30 @@ def item_files(it, n: int, panel_particles, files: dict, tmpdir: Path) -> dict:
         save_bleach_rois(f, it._bleach, it.id_properties())
         files[pre + 'bleach_rois.zip'] = f.read_bytes()
         names['bleach'] = pre + 'bleach_rois.zip'
+    if getattr(it, 'tracks', None) is not None and it.tracks.points:
+        try:
+            files[pre + 'tracks.pkl'] = pickle.dumps(it.tracks)
+            names['tracks'] = pre + 'tracks.pkl'
+        except Exception:
+            pass
+    if getattr(it, 'cell_tracks', None) is not None:
+        try:
+            files[pre + 'cell_tracks.pkl'] = pickle.dumps(it.cell_tracks)
+            names['cell_tracks'] = pre + 'cell_tracks.pkl'
+        except Exception:  # noqa: BLE001
+            pass
+    if getattr(it, 'mina', None) is not None:
+        try:
+            files[pre + 'mina.pkl'] = pickle.dumps(it.mina)
+            names['mina'] = pre + 'mina.pkl'
+        except Exception:  # noqa: BLE001
+            pass
+    if getattr(it, 'mito', None) is not None:
+        try:
+            files[pre + 'mito.pkl'] = pickle.dumps(it.mito)
+            names['mito'] = pre + 'mito.pkl'
+        except Exception:
+            pass
     if it.coloc:
         try:
             files[pre + 'coloc.pkl'] = pickle.dumps(it.coloc)
@@ -473,6 +512,26 @@ def restore_item_files(it, names: dict, files: dict, tmpdir: Path, notes: list):
             it.bleach_rois = load_bleach_rois(f)
         except Exception as exc:
             notes.append(f'{it.label}: bleach ROI 복원 실패 ({exc})')
+    if names.get('tracks') in files:
+        try:
+            it.tracks = pickle.loads(files[names['tracks']])
+        except Exception as exc:
+            notes.append(f'{it.label}: 입자 추적 결과 복원 실패 ({exc})')
+    if names.get('cell_tracks') in files:
+        try:
+            it.cell_tracks = pickle.loads(files[names['cell_tracks']])
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f'{it.label}: 세포질 강도 추적 결과 복원 실패 ({exc})')
+    if names.get('mina') in files:
+        try:
+            it.mina = pickle.loads(files[names['mina']])
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f'{it.label}: 미토 형태 (MiNA) 결과 복원 실패 ({exc})')
+    if names.get('mito') in files:
+        try:
+            it.mito = pickle.loads(files[names['mito']])
+        except Exception as exc:
+            notes.append(f'{it.label}: mitoROI 결과 복원 실패 ({exc})')
     if names.get('coloc') in files:
         try:
             it.coloc = pickle.loads(files[names['coloc']])

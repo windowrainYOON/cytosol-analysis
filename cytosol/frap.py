@@ -941,12 +941,47 @@ def _style(ax, normalize, tmax):
     ax.grid(False)
 
 
-def _legend(ax, title=None):
-    if ax.get_legend_handles_labels()[0]:
-        leg = ax.legend(fontsize=7, frameon=False, loc='lower left', bbox_to_anchor=(0, 1.0),
-                        handletextpad=0.4, borderaxespad=0.2, title=title, title_fontsize=7,
-                        alignment='left')
-        leg.get_title().set_color('0.35')
+def _legend(ax, title=None, show=True):
+    """Legend above the plot; long labels wrap to the figure's width (they used
+    to widen the legend, and the constrained layout then squeezed the axes to a
+    stub, owner report 2026-12-01)."""
+    from . import plot_text
+
+    handles, labels = ax.get_legend_handles_labels()
+    if not handles or not show:
+        return
+    fig = ax.figure
+    room = fig.bbox.width * 0.9 - 0.45 * fig.dpi  # figure width less the y axis and the marker
+    labels = [plot_text.wrap(lab, room, fig, {'size': 7}) for lab in labels]
+    leg = ax.legend(handles, labels, fontsize=7, frameon=False, loc='lower left', bbox_to_anchor=(0, 1.0),
+                    handletextpad=0.4, borderaxespad=0.2, title=title, title_fontsize=7,
+                    alignment='left')
+    leg.get_title().set_color('0.35')
+
+
+def legend_entries(ax) -> list:
+    """[(label, rgb 0–1, kind)] of the series on ax, kind 'line', 'open',
+    'filled' or 'none', for a legend drawn outside the plot (live box)."""
+    from matplotlib.colors import to_rgb
+
+    out = []
+    for h, lab in zip(*ax.get_legend_handles_labels()):
+        line = h.lines[0] if hasattr(h, 'lines') and h.lines and h.lines[0] is not None else h
+        try:
+            marker = line.get_marker()
+            ls = line.get_linestyle()
+            if marker not in (None, '', 'None', 'none', ' '):
+                face = line.get_markerfacecolor()
+                kind = 'open' if isinstance(face, str) and face.lower() in ('white', 'none', '#ffffff') else 'filled'
+                rgb = to_rgb(line.get_markeredgecolor())
+            elif ls not in ('None', 'none', '', ' '):
+                kind, rgb = 'line', to_rgb(line.get_color())
+            else:
+                kind, rgb = 'none', (0, 0, 0)
+        except Exception:  # noqa: BLE001
+            kind, rgb = 'none', (0, 0, 0)
+        out.append((lab, rgb, kind))
+    return out
 
 
 def _marker_kw(i, color='black'):
@@ -954,7 +989,7 @@ def _marker_kw(i, color='black'):
     return dict(marker=m, ms=4, mew=0.8, mec=color, mfc=color if filled else 'white', ls='none')
 
 
-def draw_curve(ax, curve: FrapCurve, show_fit=True, raw=False):
+def draw_curve(ax, curve: FrapCurve, show_fit=True, raw=False, legend=True):
     """One image: recovery (or the raw ROI means) against time after the bleach."""
     ax.clear()
     t = curve.t_rel
@@ -966,7 +1001,8 @@ def draw_curve(ax, curve: FrapCurve, show_fit=True, raw=False):
         ax.axvline(0, color='0.6', lw=0.8, ls='--')
         ax.set_xlabel('Time after bleach (s)')
         ax.grid(True, color='0.88', lw=0.6)
-        ax.legend(fontsize=7, frameon=False)
+        if legend:
+            ax.legend(fontsize=7, frameon=False)
         return
     k = _scale(curve.normalize)
     # post-bleach = 0 scaling shows the recovery from the bleach on, as FRAP figures do
@@ -981,10 +1017,10 @@ def draw_curve(ax, curve: FrapCurve, show_fit=True, raw=False):
     if curve.normalize != 'full':
         ax.axvline(0, color='0.6', lw=0.8, ls='--')
     _style(ax, curve.normalize, float(np.nanmax(t)))
-    _legend(ax)
+    _legend(ax, show=legend)
 
 
-def draw_groups(ax, groups: list[GroupCurve], error='sem', show_fit=True, members=False):
+def draw_groups(ax, groups: list[GroupCurve], error='sem', show_fit=True, members=False, legend=True):
     """Mean curve of each group (markers) with error bars (SD or SEM) and its fit (line)."""
     ax.clear()
     norm = groups[0].members[0].normalize if groups and groups[0].members else 'full'
@@ -1008,7 +1044,7 @@ def draw_groups(ax, groups: list[GroupCurve], error='sem', show_fit=True, member
         ax.axvline(0, color='0.6', lw=0.8, ls='--')
     _style(ax, norm, tmax)
     ax.set_ylabel(_ylabel(norm) + f' (mean ± {error.upper()})' if norm != 'full' else _ylabel(norm))
-    _legend(ax, f'mean ± {error.upper()}' if norm == 'full' else None)
+    _legend(ax, f'mean ± {error.upper()}' if norm == 'full' else None, show=legend)
 
 
 def save_figure(path, draw, size=(4, 3.4)) -> str:

@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -22,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from . import ui
 from .lineprofile import (Profile, draw_profile, line_overlay, line_profile, write_line_roi,
                           write_profile_csv)
 
@@ -149,7 +149,7 @@ class ProfilePanel(QWidget):
             self.info.setText(f'프로파일 계산 실패: {exc}')
             return
         draw_profile(self.ax, self.profile, self._colors(), self._visible(),
-                     self.normalize.isChecked())
+                     self.normalize.isChecked(), legend=False)  # legend beside the plot (live box)
         self.plot.draw_idle()
         p = self.profile
         x0, y0, x1, y1 = p.line
@@ -159,6 +159,13 @@ class ProfilePanel(QWidget):
 
     def _colors(self):
         return [lut.color for lut in self.item.luts]
+
+    def legend(self):
+        """[(channel name, rgb)] of the plotted lines (the live box draws them)."""
+        from .lineprofile import legend_entries
+        if self.profile is None or self.item is None:
+            return []
+        return legend_entries(self.profile, self._colors(), self._visible())
 
     def _visible(self):
         if not self.only_visible.isChecked():
@@ -175,7 +182,7 @@ class ProfilePanel(QWidget):
 
     def save_csv(self):
         if self.profile is None:
-            QMessageBox.information(self, '라인 프로파일', '먼저 이미지 위에 선을 그리세요.')
+            ui.information(self, '라인 프로파일', '먼저 이미지 위에 선을 그리세요.')
             return
         path, _ = QFileDialog.getSaveFileName(self, '프로파일 CSV 저장', self._default('.csv'),
                                               'CSV (*.csv)')
@@ -188,11 +195,11 @@ class ProfilePanel(QWidget):
             self._save_companions(path)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
 
     def save_plot(self):
         if self.profile is None:
-            QMessageBox.information(self, '라인 프로파일', '먼저 이미지 위에 선을 그리세요.')
+            ui.information(self, '라인 프로파일', '먼저 이미지 위에 선을 그리세요.')
             return
         path, flt = QFileDialog.getSaveFileName(
             self, '그래프 저장', self._default('.png'),
@@ -207,7 +214,7 @@ class ProfilePanel(QWidget):
             self._save_companions(path)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
 
     def _save_companions(self, path) -> list[str]:
         """<stem>_line.roi and <stem>_image.png next to a saved CSV / plot."""

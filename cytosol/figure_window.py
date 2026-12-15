@@ -6,10 +6,17 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPixmap
+from PySide6.QtCore import QByteArray, QMimeData, QPointF, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
+    QApplication,
+    QFrame,
+    QGraphicsView,
+    QHeaderView,
+    QTreeWidget,
+    QTreeWidgetItem,
     QButtonGroup,
     QCheckBox,
     QColorDialog,
@@ -41,7 +48,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import flow, hig_widgets, theme
+from . import ui
+from .ui.color_well import ColorWell
 from .figure import (
     CORNERS,
     FigureCell,
@@ -62,6 +71,11 @@ from .figure import (
 )
 
 THUMB = 110
+INSPECTOR_W = 404   # fixed: the cards never get cut, the canvas takes the rest
+SIDEBAR_W = 220
+PLUS_W, PLUS_H = 44, 36   # the ＋ column / row
+from .ui.figure_parts import CELL_MIME, _qcolor, LEVEL_STEPS, LabelDialog, LevelRow, FigureHeader, FigureTable  # noqa: E402,F401  (component library)
+RGB_EXT = ('.png', '.jpg', '.jpeg', '.bmp')        # always placed as a picture file
 EXPORT_FILTERS = {
     'PNG (*.png)': '.png',
     'TIFF (*.tif)': '.tif',
@@ -75,152 +89,6 @@ def _qimage(rgb) -> QImage:
                                else (np.clip(rgb, 0, 1) * 255).astype(np.uint8))
     h, w = arr.shape[:2]
     return QImage(arr.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
-
-
-def _qcolor(rgb) -> QColor:
-    return QColor.fromRgbF(*[float(c) for c in rgb])
-
-
-class LabelDialog(QDialog):
-    """Edit a row / column label: text (several lines allowed) and color."""
-
-    def __init__(self, parent, title, label, default_color):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.color = label.color
-        self.default_color = default_color
-        self.text = QPlainTextEdit(label.text)
-        self.text.setMinimumHeight(70)
-        self.color_btn = QPushButton('색상…')
-        self.color_btn.clicked.connect(self._pick)
-        reset = QPushButton('기본 색상')
-        reset.clicked.connect(self._reset)
-        row = QHBoxLayout()
-        row.addWidget(self.color_btn)
-        row.addWidget(reset)
-        row.addStretch()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
-                                   | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel('이름 (Enter로 줄바꿈)'))
-        lay.addWidget(self.text)
-        lay.addLayout(row)
-        lay.addWidget(buttons)
-        self._show_color()
-
-    def _show_color(self):
-        c = _qcolor(self.color or self.default_color)
-        self.color_btn.setStyleSheet(f'background-color: {c.name()}; color: '
-                                     f"{'black' if c.lightness() > 128 else 'white'};")
-
-    def _pick(self):
-        c = QColorDialog.getColor(_qcolor(self.color or self.default_color), self, '글자 색상')
-        if c.isValid():
-            self.color = (c.redF(), c.greenF(), c.blueF())
-            self._show_color()
-
-    def _reset(self):
-        self.color = None
-        self._show_color()
-
-    def value(self):
-        return self.text.toPlainText().rstrip('\n'), self.color
-
-
-LEVEL_STEPS = 1000
-
-
-class LevelRow(QWidget):
-    """자동 / Min / Max with sliders for one channel of a figure cell or inset."""
-
-    autoToggled = Signal(int, bool)
-    valuesChanged = Signal(int, float, float)
-    autoPicked = Signal(int)
-
-    def __init__(self, item, ch):
-        super().__init__()
-        self.ch = ch
-        self._busy = False
-        self.lo, self.hi, note = item.value_range(ch)
-        integer = bool(note) and note != 'RI' and float(self.lo).is_integer() \
-            and float(self.hi).is_integer()
-        span = self.hi - self.lo
-        self.steps = int(span) if integer and 0 < span <= 1_000_000 else LEVEL_STEPS
-        swatch = QPixmap(14, 14)
-        swatch.fill(_qcolor(item.luts[ch].color))
-        self.name = QLabel()
-        self.name.setText(item.channels[ch])
-        icon = QLabel()
-        icon.setPixmap(swatch)
-        self.auto = QCheckBox('자동')
-        self.auto.toggled.connect(lambda on: self._busy or self.autoToggled.emit(ch, on))
-        self.pick = QPushButton('Auto')
-        self.pick.setToolTip('이 칸(확대 영역)에 보이는 부분의 밝기 분포로 Min/Max 정하기')
-        self.pick.clicked.connect(lambda: self.autoPicked.emit(ch))
-        self.note = QLabel()
-        theme.hint(self.note)
-        self.min_spin, self.max_spin = QDoubleSpinBox(), QDoubleSpinBox()
-        self.min_slider = QSlider(Qt.Orientation.Horizontal)
-        self.max_slider = QSlider(Qt.Orientation.Horizontal)
-        for spin, slider in ((self.min_spin, self.min_slider), (self.max_spin, self.max_slider)):
-            spin.setDecimals(0 if integer else 4)
-            spin.setRange(self.lo, self.hi)
-            spin.setSingleStep(1 if integer else span / 100)
-            spin.setKeyboardTracking(False)
-            spin.valueChanged.connect(self._from_spins)
-            slider.setRange(0, self.steps)
-            slider.valueChanged.connect(lambda v, sp=spin: self._slider(sp, v))
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.addWidget(icon)
-        top.addWidget(self.name)
-        top.addWidget(self.auto)
-        top.addWidget(self.note, 1)
-        top.addWidget(self.pick)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        for r, (text, slider, spin) in enumerate((('Min', self.min_slider, self.min_spin),
-                                                  ('Max', self.max_slider, self.max_spin))):
-            grid.addWidget(QLabel(text), r, 0)
-            grid.addWidget(slider, r, 1)
-            grid.addWidget(spin, r, 2)
-        grid.setColumnStretch(1, 1)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.addLayout(top)
-        lay.addLayout(grid)
-
-    def _to_slider(self, v):
-        return int(round((v - self.lo) / (self.hi - self.lo) * self.steps))
-
-    def _slider(self, spin, value):
-        if not self._busy:
-            spin.setValue(self.lo + value / self.steps * (self.hi - self.lo))
-
-    def _from_spins(self, *_):
-        if self._busy:
-            return
-        lo, hi = self.min_spin.value(), self.max_spin.value()
-        self._busy = True
-        self.min_slider.setValue(self._to_slider(lo))
-        self.max_slider.setValue(self._to_slider(hi))
-        self._busy = False
-        self.valuesChanged.emit(self.ch, lo, hi)
-
-    def show_values(self, lo, hi, auto, editable, note=''):
-        """The values in use (also while automatic); fields editable only for own levels."""
-        self._busy = True
-        self.auto.setChecked(auto)
-        self.min_spin.setValue(lo)
-        self.max_spin.setValue(hi)
-        self.min_slider.setValue(self._to_slider(lo))
-        self.max_slider.setValue(self._to_slider(hi))
-        for w in (self.min_spin, self.max_spin, self.min_slider, self.max_slider):
-            w.setEnabled(editable)
-        self.note.setText(note)
-        self._busy = False
 
 
 class FigureWindow(QMainWindow):
@@ -239,51 +107,36 @@ class FigureWindow(QMainWindow):
 
 
         # ---- table ----------------------------------------------------
-        self.table = QTableWidget()
+        self.table = FigureTable(self)
+        self.setAcceptDrops(True)  # dropped elsewhere in the window: the selected cell
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setIconSize(QSize(THUMB, THUMB))
         self.table.currentCellChanged.connect(lambda *_: self._cell_selected())
-        for header, kind in ((self.table.horizontalHeader(), 'col'),
-                             (self.table.verticalHeader(), 'row')):
+        for orient, kind in ((Qt.Orientation.Horizontal, 'col'), (Qt.Orientation.Vertical, 'row')):
+            header = FigureHeader(orient, self, kind)
+            if kind == 'col':
+                self.table.setHorizontalHeader(header)
+            else:
+                self.table.setVerticalHeader(header)
             header.sectionDoubleClicked.connect(lambda i, k=kind: self.edit_label(k, i))
             header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             header.customContextMenuRequested.connect(
                 lambda pos, h=header, k=kind: self._header_menu(k, h.logicalIndexAt(pos), h, pos))
         self.table.horizontalHeader().setDefaultSectionSize(THUMB + 70)
         self.table.verticalHeader().setDefaultSectionSize(THUMB + 12)
-
-        tb = QHBoxLayout()
-        for text, fn in (
-            ('행 추가', lambda: self._add('row')),
-            ('열 추가', lambda: self._add('col')),
-            ('행 ▲', lambda: self._move('row', -1)),
-            ('행 ▼', lambda: self._move('row', 1)),
-            ('열 ◀', lambda: self._move('col', -1)),
-            ('열 ▶', lambda: self._move('col', 1)),
-        ):
-            b = QPushButton(text)
-            b.clicked.connect(fn)
-            tb.addWidget(b)
-        tb.addSpacing(16)  # destructive actions set apart, red text, confirmed
-        for text, kind in (('행 삭제…', 'row'), ('열 삭제…', 'col')):
-            b = theme.destructive(QPushButton(text))
-            b.clicked.connect(lambda _=False, k=kind: self._confirm_remove(k))
-            tb.addWidget(b)
-        tb.addStretch()
-        hint = QLabel('행/열 이름: 머리글 더블클릭 (우클릭 = 메뉴)')
-        theme.secondary(hint)
-        tb.addWidget(hint)
-        table_box = QWidget()
-        tl = QVBoxLayout(table_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addLayout(tb)
-        tl.addWidget(self.table, 1)
+        # drags of a cell move the whole row / column (the image with every
+        # channel) or only that cell; kept in the selected cell's card
+        self.move_whole = QCheckBox('칸을 끌면 행/열 전체 옮기기')
+        self.move_whole.setChecked(True)
+        self.move_whole.setToolTip(
+            '켜면 칸을 끌어 옮길 때 행 전체(그 이미지의 모든 채널) 또는 열 전체가 옮겨집니다.\n'
+            '끄면 끈 칸 하나만 놓은 칸과 자리를 바꿉니다. Option/Alt + 끌기 = 복사.')
 
         # ---- preview --------------------------------------------------
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setStyleSheet('background: #404040;')
+        self.preview.setStyleSheet('background: #404040;')  # hig-allow: figure preview (data surface)
         pscroll = QScrollArea()
         pscroll.setWidgetResizable(True)
         pscroll.setWidget(self.preview)
@@ -293,6 +146,7 @@ class FigureWindow(QMainWindow):
         self.preview_dpi.setCurrentIndex(1)
         self.preview_dpi.currentIndexChanged.connect(lambda _: self.schedule())
         self.preview_info = QLabel()
+        theme.secondary(self.preview_info)
         pbar = QHBoxLayout()
         pbar.addWidget(QLabel('미리보기'))
         pbar.addWidget(self.preview_dpi)
@@ -305,35 +159,127 @@ class FigureWindow(QMainWindow):
         pl.addWidget(pscroll, 1)
 
         vsplit = QSplitter(Qt.Orientation.Vertical)
-        vsplit.addWidget(table_box)
+        vsplit.addWidget(self.table)
         vsplit.addWidget(prev_box)
         vsplit.setSizes([380, 520])
+        vsplit.setChildrenCollapsible(False)
+        content = QWidget()
+        content.setObjectName('hig_content')
+        content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(*theme.CONTENT_MARGINS)
+        cl.addWidget(vsplit)
 
-        # ---- right: cell editor, layout, export ------------------------
+        # ---- inspector: cell, brightness, insets, layout (fixed width) --
         right = QWidget()
         rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 4, 0)
         rl.addWidget(self._cell_editor())
         rl.addWidget(self._level_editor())
         rl.addWidget(self._inset_editor())
         rl.addWidget(self._layout_editor())
-        rl.addWidget(self._export_box())
         rl.addStretch()
-        rscroll = QScrollArea()
-        rscroll.setWidgetResizable(True)
-        rscroll.setWidget(right)
-        rscroll.setMinimumWidth(420)
+        flow.reflow(right, min_n=2)  # rows of 2+ buttons wrap in the fixed width
+        for w in right.findChildren(QWidget):
+            if isinstance(w, (QComboBox, QAbstractSpinBox, QGraphicsView)):
+                w.setMinimumWidth(0)
+                if isinstance(w, QComboBox):
+                    w.setSizeAdjustPolicy(
+                        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                    w.setMinimumContentsLength(8)
+        for lab in right.findChildren(QLabel):
+            lab.setWordWrap(True)
+        from .ui.fit import FitScroll  # noqa: PLC0415  fixed-width box: contents follow its width
 
-        split = QSplitter()
-        split.addWidget(vsplit)
-        split.addWidget(rscroll)
-        split.setSizes([1050, 450])
-        self.setCentralWidget(split)
+        rscroll = FitScroll(right)
+        insp = QWidget()
+        insp.setObjectName('hig_inspector')
+        insp.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        il = QVBoxLayout(insp)
+        left, top, rgt, bottom = theme.INSPECTOR_MARGINS
+        il.setContentsMargins(left, top, max(0, rgt - 8), bottom)
+        il.addWidget(rscroll)
+        insp.setFixedWidth(INSPECTOR_W)
 
+        # ---- sidebar: the figures ----------------------------------------
+        from .image_tree import WrapDelegate
+
+        side = QWidget()
+        side.setObjectName('hig_sidebar')
+        side.setFixedWidth(SIDEBAR_W)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(*theme.SIDEBAR_MARGINS)
+        self.fig_list = QTreeWidget()
+        self.fig_list.setHeaderHidden(True)
+        self.fig_list.setRootIsDecorated(False)
+        self.fig_list.setIndentation(0)
+        self.fig_list.setItemDelegate(WrapDelegate(self.fig_list))
+        self.fig_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.fig_list.currentItemChanged.connect(self._figure_picked)
+        self.fig_list.itemDoubleClicked.connect(lambda *_: self.rename_figure())
+        self.fig_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.fig_list.customContextMenuRequested.connect(self._figure_menu)
+        sl.addWidget(self.fig_list, 1)
+
+        body = hig_widgets.PaneSplitter()
+        body.addWidget(side)
+        body.addWidget(content)
+        body.addWidget(insp)
+        body.setChildrenCollapsible(False)
+        for i, f in enumerate((0, 1, 0)):
+            body.setStretchFactor(i, f)
+        body.setSizes([SIDEBAR_W, 4000, INSPECTOR_W])
+        self.body = body
+
+        # ---- toolbar on top: figures and saving --------------------------
+        bar = QWidget()
+        tl = QHBoxLayout(bar)
+        g = theme.BOX_GAP
+        tl.setContentsMargins(theme.SIDEBAR_MARGINS[0], g, g, 0)
+        new_b = QPushButton('새 Figure')
+        new_b.setToolTip('빈 Figure를 하나 더 만듭니다 (사이드바에 추가).')
+        new_b.clicked.connect(lambda: self.new_figure())
+        dup_b = QPushButton('복제')
+        dup_b.setToolTip('지금 Figure를 같은 칸과 설정으로 하나 더 만듭니다.')
+        dup_b.clicked.connect(self.duplicate_figure)
+        tl.addWidget(new_b)
+        tl.addWidget(dup_b)
+        tl.addStretch()
+        tl.addWidget(QLabel('해상도'))
+        self.dpi = QSpinBox()
+        self.dpi.setRange(72, 2400)
+        self.dpi.setValue(300)
+        self.dpi.setSuffix(' dpi')
+        self.dpi.valueChanged.connect(lambda _: self.schedule())
+        tl.addWidget(self.dpi)
+        self.fmt = QComboBox()
+        for name, ext in (('PNG', '.png'), ('TIFF', '.tif'), ('PDF', '.pdf'), ('SVG', '.svg')):
+            self.fmt.addItem(name, ext)
+        self.fmt.setToolTip('모든 Figure 저장의 파일 형식 (Figure 저장…은 파일 이름의 확장자를 따릅니다)')
+        tl.addWidget(self.fmt)
+        all_b = QPushButton('모든 Figure 저장…')
+        all_b.setToolTip('사이드바의 모든 Figure를 고른 폴더에 한꺼번에 저장합니다.')
+        all_b.clicked.connect(self.export_all)
+        tl.addWidget(all_b)
+        save_b = theme.prominent(QPushButton('Figure 저장…'))
+        save_b.setToolTip('지금 Figure 저장 (⌘S)')
+        save_b.clicked.connect(self.export)
+        tl.addWidget(save_b)
         export_act = QAction('Figure 저장…', self)
         export_act.setShortcut('Ctrl+S')
         export_act.triggered.connect(self.export)
-        self.menuBar().addMenu('Figure').addAction(export_act)
+        self.addAction(export_act)
 
+        holder = QWidget()
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        hl.addWidget(bar)
+        hl.addWidget(body, 1)
+        self.setCentralWidget(holder)
+
+        self.figures: list[list] = []  # [name, FigureSpec]
+        self.add_figure('Figure 1', self.spec)
         self.rebuild_table()
         self.table.setCurrentCell(0, 0)
 
@@ -356,8 +302,10 @@ class FigureWindow(QMainWindow):
                                    '아래 채널 체크박스를 바꾸면 이 칸만의 조합으로 바뀝니다.')
         self.merged_chk.toggled.connect(self._channels_changed)
         # one checkbox per channel (color swatch + name), any combination per cell
-        self.chan_box = QGroupBox('채널 조합')
+        self.chan_box = QWidget()  # no box inside the card: a section header
         chan_lay = QVBoxLayout(self.chan_box)
+        chan_lay.setContentsMargins(0, 4, 0, 0)
+        chan_lay.addWidget(theme.section_header('채널 조합'))
         self.chan_grid = QGridLayout()
         chan_lay.addLayout(self.chan_grid)
         self.chan_checks: list[QCheckBox] = []
@@ -405,6 +353,7 @@ class FigureWindow(QMainWindow):
         row.addWidget(same_src)
         row.addWidget(clear)
         lay.addLayout(row)
+        lay.addWidget(self.move_whole)
         return box
 
     def _level_editor(self):
@@ -506,6 +455,7 @@ class FigureWindow(QMainWindow):
             sp.setRange(3, 100000)
             sp.setValue(50)
             sp.setSuffix(' px')
+            sp.setFixedWidth(100)
             sp.valueChanged.connect(self._fixed_size_changed)
         size_all = QPushButton('모든 칸에 이 크기 적용')
         size_all.setToolTip('그림 전체의 모든 확대 영역을 이 크기(픽셀)로 바꿉니다.\n'
@@ -520,13 +470,13 @@ class FigureWindow(QMainWindow):
         lay = QVBoxLayout(box)
         lay.addWidget(self.cell_canvas, 1)
         lay.addWidget(self.inset_btn)
+        lay.addWidget(self.fixed_size)
         row = QHBoxLayout()
-        row.addWidget(self.fixed_size)
-        row.addWidget(self.box_w)
-        row.addWidget(QLabel('×'))
-        row.addWidget(self.box_h)
-        row.addWidget(size_all)
+        for w in (self.box_w, QLabel('×'), self.box_h):
+            row.addWidget(w)
+        row.addStretch()
         lay.addLayout(row)
+        lay.addWidget(size_all, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(self.inset_list)
         lay.addLayout(form)
         row = QHBoxLayout()
@@ -602,8 +552,7 @@ class FigureWindow(QMainWindow):
         self.inset_um.setRange(0, 10000)
         self.inset_um.setSpecialValueText('자동')
         self.inset_um.setSuffix(' µm')
-        self.inset_color = QPushButton()
-        self.inset_color.setFixedWidth(40)
+        self.inset_color = ColorWell(None, pick=False)
         self.inset_color.clicked.connect(self._pick_inset_color)
 
         for w in (self.border, self.bold, self.sb, self.sb_label, self.caption, self.inset_sb):
@@ -623,29 +572,169 @@ class FigureWindow(QMainWindow):
         form = QFormLayout(box)
         form.addRow('배경', hrow(self.bg_black, self.bg_white, self.border))
         form.addRow('칸 너비', self.cell_in)
-        form.addRow('세로/가로 비', self.aspect)
+        form.addRow('세로/가로 비', theme.auto_value(self.aspect, 1.0))
         form.addRow('칸 간격', self.gap)
         form.addRow('글꼴', self.font)
         form.addRow('글자 크기', hrow(self.font_pt, self.bold))
-        form.addRow(hrow(self.sb, self.sb_um, self.sb_pos))
+        form.addRow(hrow(self.sb, theme.auto_value(self.sb_um, 10), self.sb_pos))
         form.addRow(hrow(self.sb_label, self.caption))
-        form.addRow(hrow(self.inset_sb, self.inset_um, QLabel('상자 색'), self.inset_color))
+        form.addRow(hrow(self.inset_sb, theme.auto_value(self.inset_um, 5), QLabel('상자 색'), self.inset_color))
         self._layout_changed()
         return box
 
-    def _export_box(self):
-        box = QGroupBox('내보내기')
-        self.dpi = QSpinBox()
-        self.dpi.setRange(72, 2400)
-        self.dpi.setValue(300)
-        self.dpi.setSuffix(' dpi')
-        btn = QPushButton('Figure 저장… (PNG / TIFF / PDF / SVG)')
-        btn.clicked.connect(self.export)
-        lay = QHBoxLayout(box)
-        lay.addWidget(QLabel('해상도'))
-        lay.addWidget(self.dpi)
-        lay.addWidget(btn, 1)
-        return box
+    # ------------------------------------------------------------------
+    # figures (sidebar)
+    # ------------------------------------------------------------------
+
+    def figure_names(self) -> list[str]:
+        return [name for name, _ in self.figures]
+
+    def add_figure(self, name, spec=None) -> FigureSpec:
+        """A figure in the sidebar (not shown yet)."""
+        if spec is None:
+            spec = FigureSpec()
+            spec.cols[0].text = 'Column 1'
+            self._layout_to(spec)  # a new figure starts with the current layout
+        self.figures.append([name, spec])
+        self.fig_list.addTopLevelItem(QTreeWidgetItem([name]))
+        if len(self.figures) == 1:
+            self._select_item(0)
+        return spec
+
+    def _free_name(self, base='Figure') -> str:
+        n = len(self.figures) + 1
+        while f'{base} {n}' in self.figure_names():
+            n += 1
+        return f'{base} {n}'
+
+    def new_figure(self, name=None) -> FigureSpec:
+        spec = self.add_figure(name or self._free_name())
+        self.show_figure(len(self.figures) - 1)
+        return spec
+
+    def duplicate_figure(self) -> FigureSpec:
+        name, spec = self.figures[self.current_figure()]
+        copy = FigureSpec()
+        copy_spec(spec, copy, self.items())
+        self.add_figure(f'{name} (복제)', copy)
+        self.show_figure(len(self.figures) - 1)
+        return copy
+
+    def current_figure(self) -> int:
+        return next((k for k, (_n, s) in enumerate(self.figures) if s is self.spec), 0)
+
+    def rename_figure(self, index=None, name=None):
+        k = self.current_figure() if index is None else index
+        if name is None:
+            name, ok = ui.get_text(self, 'Figure 이름', '이름:', text=self.figures[k][0])
+            if not ok:
+                return
+        if name.strip():
+            self.figures[k][0] = name.strip()
+            self.fig_list.topLevelItem(k).setText(0, name.strip())
+
+    def remove_figure(self, index=None):
+        k = self.current_figure() if index is None else index
+        if len(self.figures) <= 1:
+            return
+        self.figures.pop(k)
+        self.fig_list.takeTopLevelItem(k)
+        self.show_figure(min(k, len(self.figures) - 1))
+
+    def _confirm_remove_figure(self, index):
+        name = self.figures[index][0]
+        if theme.confirm_destructive(self, 'Figure 삭제', f'‘{name}’을 삭제할까요?', '삭제',
+                                     '그 Figure의 칸과 확대 영역이 모두 지워집니다.'):
+            self.remove_figure(index)
+
+    def clear_figures(self):
+        """Every figure gone but one empty (projects replace them)."""
+        self.figures = []
+        self.fig_list.clear()
+        self.spec = FigureSpec()
+        self.spec.cols[0].text = 'Column 1'
+        self.add_figure('Figure 1', self.spec)
+
+    def _select_item(self, k):
+        it = self.fig_list.topLevelItem(k)
+        if it is not None and self.fig_list.currentItem() is not it:
+            self.fig_list.blockSignals(True)
+            self.fig_list.setCurrentItem(it)
+            it.setSelected(True)
+            self.fig_list.blockSignals(False)
+
+    def show_figure(self, k):
+        """Make figure k the one edited and previewed."""
+        k = max(0, min(k, len(self.figures) - 1))
+        self.spec = self.figures[k][1]
+        self._select_item(k)
+        self.setWindowTitle(f'Figure 만들기 · {self.figures[k][0]} - Cytosol Viewer')
+        self._layout_from_spec()
+        self.rebuild_table()
+        self.table.setCurrentCell(0, 0)
+        self._cell_selected()
+
+    def _figure_picked(self, cur, _prev):
+        if cur is None:
+            return
+        k = self.fig_list.indexOfTopLevelItem(cur)
+        if 0 <= k < len(self.figures) and self.figures[k][1] is not self.spec:
+            self.show_figure(k)
+
+    def _figure_menu(self, pos):
+        it = self.fig_list.itemAt(pos)
+        m = QMenu(self)
+        m.addAction('새 Figure', lambda: self.new_figure())
+        if it is not None:
+            k = self.fig_list.indexOfTopLevelItem(it)
+            self._figure_picked(it, None)
+            m.addAction('복제', self.duplicate_figure)
+            m.addAction('이름 바꾸기…', lambda: self.rename_figure(k))
+            m.addAction('이 Figure 저장…', self.export)
+            m.addSeparator()  # destructive item last, set apart
+            m.addAction('Figure 삭제…', lambda: self._confirm_remove_figure(k)
+                        ).setEnabled(len(self.figures) > 1)
+        m.exec(self.fig_list.viewport().mapToGlobal(pos))
+
+    def _layout_to(self, spec):
+        """The layout card's values into another spec (a new figure)."""
+        cur, self.spec = self.spec, spec
+        try:
+            self._layout_changed()
+        finally:
+            self.spec = cur
+
+    def _layout_from_spec(self):
+        """The layout card shows the current figure's values."""
+        s = self.spec
+        vals = dict(background=s.background, border=s.border, cell_in=s.cell_in,
+                    aspect=s.aspect, gap_in=s.gap_in, font_family=s.font_family,
+                    font_pt=s.font_pt, bold=s.bold, scale_bar=s.scale_bar, scale_um=s.scale_um,
+                    scale_position=s.scale_position, scale_label=s.scale_label,
+                    caption=s.caption, inset_scale_bar=s.inset_scale_bar,
+                    inset_scale_um=s.inset_scale_um)
+        self._loading = True
+        try:
+            (self.bg_black if vals['background'] == 'black' else self.bg_white).setChecked(True)
+            self.border.setChecked(vals['border'])
+            self.cell_in.setValue(vals['cell_in'])
+            self.aspect.setValue(vals['aspect'] or 0)
+            self.gap.setValue(vals['gap_in'])
+            if self.font.findText(vals['font_family']) >= 0:
+                self.font.setCurrentText(vals['font_family'])
+            self.font_pt.setValue(vals['font_pt'])
+            self.bold.setChecked(vals['bold'])
+            self.sb.setChecked(vals['scale_bar'])
+            self.sb_um.setValue(vals['scale_um'] or 0)
+            self.sb_pos.setCurrentText(vals['scale_position'])
+            self.sb_label.setChecked(vals['scale_label'])
+            self.caption.setChecked(vals['caption'])
+            self.inset_sb.setChecked(vals['inset_scale_bar'])
+            self.inset_um.setValue(vals['inset_scale_um'] or 0)
+        finally:
+            self._loading = False
+        self._layout_changed()
+
 
     # ------------------------------------------------------------------
     # table
@@ -668,24 +757,43 @@ class FigureWindow(QMainWindow):
         s = self.spec
         s.prune_level_links()
         r0, c0 = self.current_rc()
-        self.table.blockSignals(True)
-        self.table.setRowCount(s.nrows)
-        self.table.setColumnCount(s.ncols)
+        t = self.table
+        t.blockSignals(True)
+        # one more row / column: the ＋ that adds a row / column
+        t.setRowCount(s.nrows + 1)
+        t.setColumnCount(s.ncols + 1)
         for i, lab in enumerate(s.cols):
             h = QTableWidgetItem(lab.text or ' ')
             if lab.color:
                 h.setForeground(_qcolor(lab.color))
-            self.table.setHorizontalHeaderItem(i, h)
+            t.setHorizontalHeaderItem(i, h)
         for i, lab in enumerate(s.rows):
             h = QTableWidgetItem(lab.text or ' ')
             if lab.color:
                 h.setForeground(_qcolor(lab.color))
-            self.table.setVerticalHeaderItem(i, h)
+            t.setVerticalHeaderItem(i, h)
+        plus_c = QTableWidgetItem('')
+        plus_c.setToolTip('열 추가')
+        t.setHorizontalHeaderItem(s.ncols, plus_c)
+        plus_r = QTableWidgetItem('')
+        plus_r.setToolTip('행 추가')
+        t.setVerticalHeaderItem(s.nrows, plus_r)
+        for c in range(s.ncols):
+            t.setColumnWidth(c, t.horizontalHeader().defaultSectionSize())
         for r in range(s.nrows):
-            for c in range(s.ncols):
-                self._refresh_cell(r, c)
-        self.table.setCurrentCell(min(r0, s.nrows - 1), min(c0, s.ncols - 1))
-        self.table.blockSignals(False)
+            t.setRowHeight(r, t.verticalHeader().defaultSectionSize())
+        t.setColumnWidth(s.ncols, PLUS_W)
+        t.setRowHeight(s.nrows, PLUS_H)
+        for r in range(s.nrows + 1):
+            for c in range(s.ncols + 1):
+                if r < s.nrows and c < s.ncols:
+                    self._refresh_cell(r, c)
+                else:
+                    it = QTableWidgetItem('')
+                    it.setFlags(Qt.ItemFlag.NoItemFlags)
+                    t.setItem(r, c, it)
+        t.setCurrentCell(min(r0, s.nrows - 1), min(c0, s.ncols - 1))
+        t.blockSignals(False)
         self._cell_selected()
         self.schedule()
 
@@ -714,6 +822,44 @@ class FigureWindow(QMainWindow):
             self.rebuild_table()
             self.table.setCurrentCell(r, c + 1)
 
+    def add_at_end(self, kind):
+        """The ＋ after the last column / below the last row."""
+        r, c = self.current_rc()
+        if kind == 'row':
+            self.spec.add_row()
+            self.rebuild_table()
+            self.table.setCurrentCell(self.spec.nrows - 1, c)
+        else:
+            self.spec.add_col()
+            self.rebuild_table()
+            self.table.setCurrentCell(r, self.spec.ncols - 1)
+
+    def select_label(self, kind, index):
+        r, c = self.current_rc()
+        if kind == 'row':
+            self.table.setCurrentCell(index, c)
+        else:
+            self.table.setCurrentCell(r, index)
+
+    def move_label(self, kind, index, insert_at):
+        """Row / column `index` moved to the boundary `insert_at` (0 = before
+        the first, n = after the last): a dragged row / column title."""
+        n = self.spec.nrows if kind == 'row' else self.spec.ncols
+        if not (0 <= index < n) or insert_at in (index, index + 1):
+            return
+        dest = insert_at if insert_at < index else insert_at - 1
+        step = 1 if dest > index else -1
+        k = index
+        while k != dest:
+            (self.spec.move_row if kind == 'row' else self.spec.move_col)(k, step)
+            k += step
+        r, c = self.current_rc()
+        self.rebuild_table()
+        if kind == 'row':
+            self.table.setCurrentCell(dest, c)
+        else:
+            self.table.setCurrentCell(r, dest)
+
     def _confirm_remove(self, kind, index=None):
         if index is None:
             r, c = self.current_rc()
@@ -733,6 +879,11 @@ class FigureWindow(QMainWindow):
 
     def _move(self, kind, step):
         r, c = self.current_rc()
+        if not self.move_whole.isChecked():  # only this cell trades places
+            r2, c2 = (r + step, c) if kind == 'row' else (r, c + step)
+            if 0 <= r2 < self.spec.nrows and 0 <= c2 < self.spec.ncols:
+                self.move_cell(r, c, r2, c2)
+            return
         if kind == 'row':
             self.spec.move_row(r, step)
             r = max(0, min(self.spec.nrows - 1, r + step))
@@ -742,8 +893,141 @@ class FigureWindow(QMainWindow):
         self.rebuild_table()
         self.table.setCurrentCell(r, c)
 
+    # ------------------------------------------------------------------
+    # moving cells, drag and drop
+    # ------------------------------------------------------------------
+
+    def move_cell(self, r, c, r2, c2, copy=False, whole=None):
+        """Cell (r, c) to (r2, c2).  copy: a copy of the cell (no insets) goes
+        there.  whole (default: the 행/열 전체 옮기기 check box): the whole row
+        moves to row r2 and the whole column to column c2, so every channel of
+        the image moves with it; otherwise the two cells trade places."""
+        s = self.spec
+        if (r, c) == (r2, c2):
+            return
+        if copy:
+            s.cells[r2][c2].copy_from(s.cells[r][c], insets=False)
+            for ins in s.cells[r2][c2].insets:
+                s.unlink_inset(ins)
+            s.cells[r2][c2].insets = []
+        elif self.move_whole.isChecked() if whole is None else whole:
+            for _ in range(abs(r2 - r)):
+                s.move_row(r, 1 if r2 > r else -1)
+                r += 1 if r2 > r else -1
+            for _ in range(abs(c2 - c)):
+                s.move_col(c, 1 if c2 > c else -1)
+                c += 1 if c2 > c else -1
+        else:  # zoom-cell links follow the cell objects
+            s.cells[r][c], s.cells[r2][c2] = s.cells[r2][c2], s.cells[r][c]
+        self.rebuild_table()
+        self.table.setCurrentCell(r2, c2)
+
+    def can_drop(self, mime) -> bool:
+        from .image_tree import ROWS_MIME
+
+        if mime.hasFormat(CELL_MIME) or mime.hasFormat(ROWS_MIME):
+            return True
+        return mime.hasUrls() and any(Path(u.toLocalFile()).suffix.lower() in
+                                      RGB_EXT + _image_ext() for u in mime.urls())
+
+    def dragEnterEvent(self, event):
+        if self.can_drop(event.mimeData()) and not event.mimeData().hasFormat(CELL_MIME):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        r, c = self.current_rc()
+        self.drop_on(event.mimeData(), r, c)
+
+    def drop_on(self, mime, r, c, copy=False):
+        from .image_tree import ROWS_MIME
+
+        if mime.hasFormat(CELL_MIME):
+            r0, c0 = (int(v) for v in bytes(mime.data(CELL_MIME)).decode().split(','))
+            if r0 < self.spec.nrows and c0 < self.spec.ncols:
+                self.move_cell(r0, c0, r, c, copy=copy)
+            return
+        if mime.hasFormat(ROWS_MIME):
+            rows = [int(v) for v in bytes(mime.data(ROWS_MIME)).decode().split(',') if v]
+            items = [self.items()[k] for k in rows if 0 <= k < len(self.items())]
+            self.place(r, c, [FigureCell(item=it) for it in items])
+            return
+        if mime.hasUrls():
+            self.drop_files([Path(u.toLocalFile()) for u in mime.urls()], r, c)
+
+    def drop_files(self, paths, r=None, c=None):
+        """Image files into the cells from (r, c) on: PNG / JPEG and RGB TIFFs
+        (e.g. exported LUT / crop images) as pictures, microscopy images
+        (TCF / CZI / OIR / raw TIFF) are opened in the main window's image list
+        first (one already there is reused)."""
+        if r is None:
+            r, c = self.current_rc()
+        cells, failed = [], []
+        for p in paths:
+            ext = p.suffix.lower()
+            if ext not in RGB_EXT + _image_ext():
+                continue
+            try:
+                item = self._item_for(p)
+                if item is not None:
+                    cells.append(FigureCell(item=item))
+                    continue
+                if ext in RGB_EXT or _is_rgb_tiff(p):
+                    rgb, px = load_rgb_file(p)
+                    cells.append(FigureCell(rgb=rgb, rgb_pixel_um=px, name=p.name))
+                    continue
+                before = list(self.items())
+                self.main.add_files([p])
+                new = [it for it in self.items() if it not in before]
+                if new:
+                    cells += [FigureCell(item=it) for it in new]
+                else:
+                    failed.append(p.name)
+            except Exception as exc:
+                traceback.print_exc()
+                failed.append(f'{p.name} ({exc})')
+        self.place(r, c, cells)
+        if failed:
+            ui.warning(self, 'Figure', '넣지 못한 파일:\n' + '\n'.join(failed))
+
+    def _item_for(self, path):
+        """The main window's image of this file, if it is open there."""
+        try:
+            path = Path(path).resolve()
+        except OSError:
+            return None
+        for it in self.items():
+            try:
+                if Path(it.path).resolve() == path:
+                    return it
+            except (OSError, TypeError):
+                continue
+        return None
+
+    def place(self, r, c, cells):
+        """New cells into (r, c) and the cells after it (left to right, then
+        the next rows); rows are added when the table runs out."""
+        if not cells:
+            return
+        s = self.spec
+        r, c = max(0, min(r, s.nrows - 1)), max(0, min(c, s.ncols - 1))
+        first = (r, c)
+        for new in cells:
+            while r >= s.nrows:
+                s.add_row()
+            old = s.cells[r][c]
+            for ins in old.insets:
+                s.unlink_inset(ins)
+            old.copy_from(new, insets=False)
+            old.insets = []
+            c += 1
+            if c >= s.ncols:
+                r, c = r + 1, 0
+        self.rebuild_table()
+        self.table.setCurrentCell(*first)
+        self.statusBar().showMessage(f'칸 {len(cells)}개에 이미지를 넣었습니다.', 3000)
+
     def edit_label(self, kind, index):
-        if index < 0:
+        if index < 0 or index >= (self.spec.nrows if kind == 'row' else self.spec.ncols):
             return
         labels = self.spec.rows if kind == 'row' else self.spec.cols
         lab = labels[index]
@@ -753,7 +1037,7 @@ class FigureWindow(QMainWindow):
             self.rebuild_table()
 
     def _header_menu(self, kind, index, header, pos):
-        if index < 0:
+        if index < 0 or index >= (self.spec.nrows if kind == 'row' else self.spec.ncols):
             return
         menu = QMenu(self)
         menu.addAction('이름/색상 수정…', lambda: self.edit_label(kind, index))
@@ -761,12 +1045,20 @@ class FigureWindow(QMainWindow):
             menu.addAction('위에 행 삽입', lambda: (self.spec.add_row(index), self.rebuild_table()))
             menu.addAction('아래에 행 삽입',
                            lambda: (self.spec.add_row(index + 1), self.rebuild_table()))
+            menu.addAction('위로 옮기기', lambda: self.move_label('row', index, index - 1)
+                           ).setEnabled(index > 0)
+            menu.addAction('아래로 옮기기', lambda: self.move_label('row', index, index + 2)
+                           ).setEnabled(index < self.spec.nrows - 1)
             menu.addSeparator()  # destructive item last, set apart
             menu.addAction('행 삭제…', lambda: self._confirm_remove('row', index))
         else:
             menu.addAction('왼쪽에 열 삽입', lambda: (self.spec.add_col(index), self.rebuild_table()))
             menu.addAction('오른쪽에 열 삽입',
                            lambda: (self.spec.add_col(index + 1), self.rebuild_table()))
+            menu.addAction('왼쪽으로 옮기기', lambda: self.move_label('col', index, index - 1)
+                           ).setEnabled(index > 0)
+            menu.addAction('오른쪽으로 옮기기', lambda: self.move_label('col', index, index + 2)
+                           ).setEnabled(index < self.spec.ncols - 1)
             menu.addSeparator()
             menu.addAction('열 삭제…', lambda: self._confirm_remove('col', index))
         menu.exec(header.mapToGlobal(pos))
@@ -778,7 +1070,7 @@ class FigureWindow(QMainWindow):
     def refresh_sources(self):
         """Re-read the main window's image list (called when the window is shown)."""
         items = self.items()
-        for row in self.spec.cells:
+        for row in (row for _n, spec in self.figures for row in spec.cells):
             for k, cell in enumerate(row):
                 if cell.item is not None and cell.item not in items:
                     row[k] = FigureCell()
@@ -943,7 +1235,7 @@ class FigureWindow(QMainWindow):
         try:
             rgb, px = load_rgb_file(path)
         except Exception as exc:
-            QMessageBox.warning(self, '불러오기 실패', str(exc))
+            ui.warning(self, '불러오기 실패', str(exc))
             return
         cell = self.current_cell()
         cell.copy_from(FigureCell(rgb=rgb, rgb_pixel_um=px, name=Path(path).name), insets=False)
@@ -959,7 +1251,7 @@ class FigureWindow(QMainWindow):
     def fill_row(self):
         cell = self.current_cell()
         if cell.item is None:
-            QMessageBox.information(self, 'Figure', '먼저 이 칸에 이미지를 선택하세요.')
+            ui.information(self, 'Figure', '먼저 이 칸에 이미지를 선택하세요.')
             return
         r, _ = self.current_rc()
         fill_row_by_channels(self.spec, r, cell.item, cell.region)
@@ -1301,7 +1593,7 @@ class FigureWindow(QMainWindow):
                     n += 1
                     shrunk += w > W or h > H
         if not n:
-            QMessageBox.information(self, '확대 영역', '바꿀 확대 영역이 없습니다.')
+            ui.information(self, '확대 영역', '바꿀 확대 영역이 없습니다.')
             return
         self.fixed_size.setChecked(True)  # new boxes get the same size too
         self.rebuild_table()
@@ -1342,7 +1634,7 @@ class FigureWindow(QMainWindow):
         cell = self.current_cell()
         ins = self._current_inset()
         if cell.empty or ins is None:
-            QMessageBox.information(self, '확대 영역', '저장할 확대 영역을 먼저 그리거나 고르세요.')
+            ui.information(self, '확대 영역', '저장할 확대 영역을 먼저 그리거나 고르세요.')
             return
         base = Path(cell.item.label if cell.item is not None else (cell.name or 'inset')).stem
         k = self.inset_list.currentRow() + 1
@@ -1363,14 +1655,14 @@ class FigureWindow(QMainWindow):
             write_inset_rois(path, rects, names)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
             return
         self.statusBar().showMessage(f'확대 영역 {len(rects)}개 저장: {path}')
 
     def _load_inset_roi(self):
         cell = self.current_cell()
         if cell.empty or cell.is_zoom:
-            QMessageBox.information(self, '확대 영역', '먼저 이미지가 있는 칸을 고르세요.')
+            ui.information(self, '확대 영역', '먼저 이미지가 있는 칸을 고르세요.')
             return
         path, _ = QFileDialog.getOpenFileName(
             self, '확대 영역 ROI 불러오기', '', 'ImageJ ROI (*.roi *.zip);;All files (*)')
@@ -1380,11 +1672,11 @@ class FigureWindow(QMainWindow):
             rects = read_inset_rois(path)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '불러오기 실패', str(exc))
+            ui.warning(self, '불러오기 실패', str(exc))
             return
         n, _ = self._add_insets(cell, rects)
         if not n:
-            QMessageBox.information(self, '확대 영역', 'ROI 영역이 이 이미지 안에 없습니다.')
+            ui.information(self, '확대 영역', 'ROI 영역이 이 이미지 안에 없습니다.')
             return
         self.rebuild_table()
         self._refresh_inset_list(select=len(cell.insets) - 1)
@@ -1400,7 +1692,7 @@ class FigureWindow(QMainWindow):
         cell = self.current_cell()
         ins = self._current_inset()
         if cell.empty or ins is None:
-            QMessageBox.information(self, '확대 영역', '복사할 확대 영역을 먼저 고르세요.')
+            ui.information(self, '확대 영역', '복사할 확대 영역을 먼저 고르세요.')
             return
         self._inset_clip = (inset_to_image(cell, ins.rect), ins.copy())
         self._update_paste_buttons()
@@ -1412,12 +1704,12 @@ class FigureWindow(QMainWindow):
             return
         cell = self.current_cell()
         if cell.empty or cell.is_zoom:
-            QMessageBox.information(self, '확대 영역', '붙여넣을 이미지 칸을 고르세요.')
+            ui.information(self, '확대 영역', '붙여넣을 이미지 칸을 고르세요.')
             return
         rect, template = self._inset_clip
         n, _ = self._add_insets(cell, [rect], template)
         if not n:
-            QMessageBox.information(self, '확대 영역', '복사한 영역이 이 이미지 안에 없습니다.')
+            ui.information(self, '확대 영역', '복사한 영역이 이 이미지 안에 없습니다.')
             return
         self.rebuild_table()
         self._refresh_inset_list(select=len(cell.insets) - 1)
@@ -1545,7 +1837,7 @@ class FigureWindow(QMainWindow):
             r, c = (int(v) for v in choice.split(','))
             target = self.spec.cells[r][c]
             if ask and not target.empty and target.zoom_inset is not inset:
-                ans = QMessageBox.question(  # replaces a cell: 아니오 is the default
+                ans = ui.question(  # replaces a cell: 아니오 is the default
                     self, '확대 영역', f'행 {r + 1}, 열 {c + 1} 칸의 내용을 확대본으로 바꿀까요?',
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No)
@@ -1648,6 +1940,8 @@ class FigureWindow(QMainWindow):
             self._layout_changed()
 
     def _layout_changed(self, *_):
+        if getattr(self, '_loading', False):
+            return
         s = self.spec
         s.background = 'black' if self.bg_black.isChecked() else 'white'
         s.border = self.border.isChecked()
@@ -1664,7 +1958,7 @@ class FigureWindow(QMainWindow):
         s.caption = self.caption.isChecked()
         s.inset_scale_bar = self.inset_sb.isChecked()
         s.inset_scale_um = self.inset_um.value() or None
-        self.inset_color.setStyleSheet(f'background-color: {_qcolor(s.inset_color).name()};')
+        self.inset_color.setColor(_qcolor(s.inset_color).name())
         self.schedule()
 
     def schedule(self):
@@ -1700,7 +1994,9 @@ class FigureWindow(QMainWindow):
             self.refresh_from_main()
 
     def export(self):
-        path, flt = QFileDialog.getSaveFileName(self, 'Figure 저장', 'figure.png',
+        name = self.figures[self.current_figure()][0]
+        default = f'{_safe(name)}{self.fmt.currentData()}'
+        path, flt = QFileDialog.getSaveFileName(self, 'Figure 저장', default,
                                                 ';;'.join(EXPORT_FILTERS))
         if not path:
             return
@@ -1710,9 +2006,78 @@ class FigureWindow(QMainWindow):
             save_figure(self.spec, path, self.dpi.value())
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
             return
         self.statusBar().showMessage(f'저장: {path}')
+
+    def export_all(self, folder=None) -> list[Path]:
+        """Every figure of the sidebar into one folder (format of the toolbar)."""
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, '모든 Figure 저장할 폴더')
+            if not folder:
+                return []
+        folder, ext = Path(folder), self.fmt.currentData()
+        folder.mkdir(parents=True, exist_ok=True)
+        done, used, failed = [], set(), []
+        for name, spec in self.figures:
+            stem = _safe(name)
+            k = 2
+            while stem in used:
+                stem, k = f'{_safe(name)}_{k}', k + 1
+            used.add(stem)
+            path = folder / f'{stem}{ext}'
+            try:
+                save_figure(spec, path, self.dpi.value())
+                done.append(path)
+            except Exception as exc:
+                traceback.print_exc()
+                failed.append(f'{name}: {exc}')
+        if failed:
+            ui.warning(self, '저장 실패', '\n'.join(failed))
+        self.statusBar().showMessage(f'Figure {len(done)}개 저장: {folder}')
+        return done
+
+
+def _safe(name: str) -> str:
+    import re  # noqa: PLC0415
+
+    return re.sub(r'[\\/:*?"<>|\s]+', '_', name).strip('_') or 'figure'
+
+
+def copy_spec(src, dst, items):
+    """dst becomes a copy of src (cells keep pointing at the same images)."""
+    import io  # noqa: PLC0415
+
+    from .project import figure_dict, figure_from  # noqa: PLC0415
+
+    files = {}
+    d = figure_dict(src, items, files)
+    blobs = {}
+    for k, arr in files.items():
+        buf = io.BytesIO()
+        np.save(buf, arr)
+        blobs[k] = buf.getvalue()
+    figure_from(dst, d, items, blobs.__getitem__)
+
+
+def _image_ext():
+    from .app import SUPPORTED  # noqa: PLC0415 (app imports this module)
+
+    return SUPPORTED
+
+
+def _is_rgb_tiff(path) -> bool:
+    """An RGB picture TIFF (exported image), not a raw multi-channel stack."""
+    if Path(path).suffix.lower() not in ('.tif', '.tiff'):
+        return False
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(path) as tf:
+            page = tf.pages[0]
+            return page.photometric == tifffile.PHOTOMETRIC.RGB
+    except Exception:
+        return False
 
 
 def load_rgb_file(path):

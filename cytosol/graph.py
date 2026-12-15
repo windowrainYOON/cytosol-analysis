@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .ui import prism
+
 CHARTS = {
     'xy': 'XY (선 / 점)',
     'bar': '막대 (평균 ± 에러바)',
@@ -25,7 +27,13 @@ CHARTS = {
     'violin': '바이올린',
     'hist': '히스토그램',
     'heatmap': '히트맵 (2D)',
+    'corr': '상관 행렬',
+    'corrcmp': '상관 비교 (그룹 사이)',
 }
+CORR_CHARTS = ('corr', 'corrcmp')
+REG_FITS = {'ls': '최소제곱', 'log': 'log 값으로 맞춤', 'origin': '원점 통과'}
+QUADRANTS = {'none': '없음', 'mean': '평균에서', 'median': '중앙값에서'}
+COMPARE = {'ab': 'A 대 B', 'all': '모든 그룹'}
 CATEGORY_CHARTS = ('bar', 'strip', 'box', 'violin')
 STYLES = {'line+marker': '선 + 점', 'line': '선', 'marker': '점', 'step': '계단', 'area': '면적 (채움)'}
 LINE_STYLES = {'-': '실선', '--': '파선', ':': '점선', '-.': '일점쇄선', 'none': '없음'}
@@ -41,8 +49,7 @@ LEGEND_LOCS = {'best': '자동 (빈 곳)', 'above': '그래프 위', 'right': '�
 TICK_DIRS = {'out': '바깥', 'in': '안쪽', 'inout': '양쪽'}
 ALIGNS = {'left': '왼쪽', 'center': '가운데', 'right': '오른쪽'}
 CMAPS = ['inferno', 'viridis', 'magma', 'plasma', 'gray', 'hot', 'Greens', 'Reds', 'Blues']
-PALETTE = ['#000000', '#d62728', '#1f77b4', '#2ca02c', '#9467bd', '#ff7f0e', '#8c564b',
-           '#e377c2', '#17becf', '#7f7f7f', '#bcbd22']
+PALETTE = list(prism.PALETTE)  # PrismStyle (design system exception, ui/prism.py)
 FORMAT = 'cytosol-viewer-graph'
 
 
@@ -74,6 +81,11 @@ class Table:
     name: str
     columns: list
     rows: list
+    labels: dict = field(default_factory=dict)       # column -> shown name (with unit)
+    column_sets: dict = field(default_factory=dict)  # set name -> columns (X / Y defaults)
+
+    def label(self, col) -> str:
+        return self.labels.get(col, col) if self.labels else col
 
     @classmethod
     def from_dicts(cls, name, dicts, columns=None) -> 'Table':
@@ -115,6 +127,11 @@ class Table:
         return [[_text(v) for v in r] for r in self.rows]
 
 
+def safe_name(name: str) -> str:
+    """A file-name part from a graph / table name."""
+    return re.sub(r'[\\/:*?"<>|\s]+', '_', str(name)).strip('_') or 'graph'
+
+
 def write_csv(path, table: Table, rows=None) -> int:
     """UTF-8 with BOM (Excel), like the other CSVs of the program."""
     path = Path(path)
@@ -154,17 +171,24 @@ class Series:
     legend: bool = True
     style: str = 'line+marker'
     color: str = '#000000'
-    line_width: float = 1.0
+    line_width: float = prism.LINE_W
     line_style: str = '-'
-    marker: str = 'o'
-    marker_size: float = 4.0
+    marker: str = prism.MARKER
+    marker_size: float = prism.MARKER_SIZE
     marker_fill: bool = True
-    marker_edge: float = 0.8
+    marker_edge: float = prism.MARKER_EDGE
     alpha: float = 1.0
     err_style: str = 'bar'
     err_color: str = ''  # '' = the series color
-    err_width: float = 0.8
-    capsize: float = 2.0
+    err_width: float = prism.ERR_W
+    capsize: float = prism.CAPSIZE
+    # rows whose hide_col value is in hide are left out (그룹 not drawn)
+    hide_col: str = ''
+    hide: list = field(default_factory=list)
+    x_cat: bool = False  # x values as categories (also numbers)
+    y_cat: bool = False  # y values as categories (XY)
+    auto: bool = False   # made from the spec's 축 배치 (Mapping)
+    key: str = ''        # which Y column / colour value an automatic series is (its name may change)
 
 
 STYLE_FIELDS = ('style', 'color', 'line_width', 'line_style', 'marker', 'marker_size', 'marker_fill',
@@ -181,7 +205,7 @@ class Axis:
     step: float = 1.0
     log: bool = False
     minor: bool = False
-    tick_dir: str = 'out'
+    tick_dir: str = prism.TICK_DIR
     rotation: float = 0.0
     unit: str = ''       # shown after the name: 'Time (min)'
     scale: float = 1.0   # values are multiplied by this (unit change, e.g. s -> min = 1/60)
@@ -230,6 +254,87 @@ class LegendItem:
 
 
 @dataclass
+class Mapping:
+    """축 배치 (owner request 2026-11-09): which columns of one table go on
+    which axis, each axis as 범주 (categories) or 값 (numbers), several Y
+    columns, the colour split and the error bars. The series are made from
+    it (build_series); series of other tables stay as overlays."""
+
+    on: bool = False
+    table: str = ''
+    x: str = ''
+    x_cat: bool = True
+    ys: list = field(default_factory=list)
+    y_cat: bool = False
+    z: str = ''          # heat map value
+    color: str = '@y'    # '' = one colour, '@y' = one per Y column, else a column
+    err: str = 'sd'      # error bars of means (ERR_KINDS)
+    agg: str = 'none'    # XY: points of the same x as their mean / median
+    unit: str = 'rows'   # 점 하나 = rows / image (image mean) / group (group mean)
+
+
+@dataclass
+class Calc:
+    """상관 계산 and XY 회귀 (owner request 2026-11-14): the columns of the
+    correlation matrix, the method, filters, the groups compared and the
+    regression / quadrant overlay of XY graphs."""
+
+    table: str = ''
+    method: str = 'r'       # r (Pearson) / rho (Spearman)
+    xset: str = ''          # column set ('' = every number column) unless xs
+    xs: list = field(default_factory=list)
+    yset: str = '@x'        # '@x' = same as X
+    ys: list = field(default_factory=list)
+    log_x: bool = False
+    log_y: bool = False
+    where: str = ''
+    equals: str = ''
+    group: str = ''         # 상관 비교: the category column
+    a: str = ''
+    b: str = ''
+    compare: str = 'ab'     # ab / all
+    correction: str = 'none'
+    numbers: bool = True    # values in the cells (≤ 100 cells)
+    reg_on: bool = False
+    reg_fit: str = 'ls'
+    reg_text: bool = True
+    reg_split: bool = False  # one line per colour
+    quadrant: str = 'none'
+
+
+@dataclass
+class Stats:
+    """유의성 표시 (owner request 2026-11-09): the test, the pairs compared
+    and how the marks look. The look's initial values come from Preferences."""
+
+    on: bool = False
+    series: str = ''      # label of the series whose categories are compared ('' = first)
+    paired: bool = False
+    method: str = 'auto'  # 'auto' = recommended for the data, else stats.METHODS
+    tail: str = 'two'
+    correction: str = 'holm'
+    alpha: float = 0.05
+    pairs_mode: str = 'all'  # all / ref / custom
+    ref: str = ''
+    pairs: list = field(default_factory=list)  # [[a, b], ...] when custom
+    display: str = 'stars'   # stars / p / both
+    levels: int = 4
+    ns: bool = True
+    bracket: str = 'tick'    # tick (ends bent down) / line
+    line_width: float = 1.0
+    tip: float = 0.02        # bracket ends, fraction of the value axis
+    gap: float = 0.06        # space between brackets, fraction of the value axis
+    font_family: str = ''    # '' = the graph's font
+    font_size: float = 10.0
+    bold: bool = False
+    caption: bool = True
+
+
+STATS_LOOK = ('display', 'levels', 'ns', 'tail', 'alpha', 'bracket', 'line_width', 'tip', 'gap',
+              'font_family', 'font_size', 'bold', 'caption')
+
+
+@dataclass
 class GraphSpec:
     chart: str = 'xy'
     title: str = ''
@@ -243,15 +348,18 @@ class GraphSpec:
     legend_x: float = 0.02  # lower left corner (axes fraction) when custom
     legend_y: float = 1.0
     legend_title: str = ''
-    legend_frame: bool = False
+    legend_frame: bool = prism.LEGEND_FRAME
     legend_ncol: int = 1
+    # 그래프 위 / 오른쪽 legend: its own band beside the plot area, % of the figure
+    # height (위) or width (오른쪽); 0 = 자동 (위: as tall as its lines, 오른쪽: 30 %)
+    legend_space: int = 0
     font_family: str = ''  # '' = default sans-serif (with Korean fallback)
-    title_font: Font = field(default_factory=lambda: Font(11.0, True))
-    label_font: Font = field(default_factory=lambda: Font(9.0))
-    tick_font: Font = field(default_factory=lambda: Font(8.0))
-    legend_font: Font = field(default_factory=lambda: Font(8.0))
-    width_in: float = 5.0
-    height_in: float = 3.6
+    title_font: Font = field(default_factory=lambda: Font(prism.TITLE_PT, True))
+    label_font: Font = field(default_factory=lambda: Font(prism.LABEL_PT))
+    tick_font: Font = field(default_factory=lambda: Font(prism.TICK_PT))
+    legend_font: Font = field(default_factory=lambda: Font(prism.LEGEND_PT))
+    width_in: float = prism.SIZE_IN[0]
+    height_in: float = prism.SIZE_IN[1]
     # where the parts sit: automatic, or moved / resized on the graph
     plot_auto: bool = True   # plot area laid out automatically
     plot_x: float = 0.15     # plot area: left, bottom, width, height (figure fractions)
@@ -267,13 +375,13 @@ class GraphSpec:
     ylabel_auto: bool = True
     ylabel_x: float = -0.12
     ylabel_y: float = 0.5
-    dpi: int = 300
-    background: str = '#ffffff'
-    spine_top: bool = False
-    spine_right: bool = False
-    spine_width: float = 0.8
-    grid: bool = False
-    grid_color: str = '#d9d9d9'
+    dpi: int = prism.DPI
+    background: str = prism.BACKGROUND
+    spine_top: bool = prism.SPINE_TOP
+    spine_right: bool = prism.SPINE_RIGHT
+    spine_width: float = prism.SPINE_W
+    grid: bool = prism.GRID
+    grid_color: str = prism.GRID_COLOR
     bar_width: float = 0.7
     bar_err: str = 'sd'
     bar_points: bool = True
@@ -285,6 +393,12 @@ class GraphSpec:
     cmap: str = 'inferno'
     cmap_log: bool = True
     colorbar: bool = True
+    mapping: Mapping = field(default_factory=Mapping)
+    horizontal: bool = False  # categories on the y axis (Y 범주, X 값)
+    cat_order: list = field(default_factory=list)   # order of the 그룹 (categories / colours)
+    cat_hidden: list = field(default_factory=list)  # 그룹 left out
+    stats: Stats = field(default_factory=Stats)
+    calc: Calc = field(default_factory=Calc)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -298,7 +412,8 @@ class GraphSpec:
 
 
 _NESTED = {'x': Axis, 'y': Axis, 'title_font': Font, 'label_font': Font, 'tick_font': Font,
-           'legend_font': Font}
+           'legend_font': Font, 'mapping': Mapping, 'stats': Stats,
+           'calc': Calc}
 _LISTS = {'series': Series, 'texts': TextBox, 'legend_items': LegendItem}
 
 
@@ -318,7 +433,9 @@ def _build(cls, d):
         else:
             cur = getattr(obj, f.name)
             try:
-                if isinstance(cur, bool):
+                if isinstance(cur, list):
+                    v = list(v) if isinstance(v, (list, tuple)) else cur
+                elif isinstance(cur, bool):
                     v = bool(v)
                 elif isinstance(cur, int):
                     v = int(v)
@@ -359,6 +476,12 @@ def apply_style(spec: GraphSpec, style: GraphSpec) -> GraphSpec:
     out.texts = [TextBox(**asdict(t)) for t in spec.texts]
     out.legend_items = [LegendItem(**asdict(t)) for t in spec.legend_items]
     out.legend_title = spec.legend_title
+    out.mapping = _build(Mapping, asdict(spec.mapping))
+    out.horizontal, out.cat_order, out.cat_hidden = spec.horizontal, list(spec.cat_order), list(spec.cat_hidden)
+    st = _build(Stats, asdict(spec.stats))
+    for k in STATS_LOOK:
+        setattr(st, k, getattr(style.stats, k))
+    out.stats = st
     series = []
     for i, s in enumerate(spec.series):
         s = Series(**asdict(s))
@@ -397,6 +520,9 @@ def _rows_of(s: Series, tables: dict) -> tuple[Table | None, list]:
         if col and col in t.columns:
             j = t.index(col)
             rows = [i for i in rows if _text(t.rows[i][j]) == val]
+    if s.hide_col and s.hide and s.hide_col in t.columns:
+        j, hid = t.index(s.hide_col), {str(v) for v in s.hide}
+        rows = [i for i in rows if _text(t.rows[i][j]) not in hid]
     return t, rows
 
 
@@ -411,9 +537,45 @@ def _err(vals: np.ndarray, kind: str) -> float:
     return sem if kind == 'sem' else 1.96 * sem
 
 
-def xy_parts(s: Series, tables: dict, sx=1.0, sy=1.0) -> list[dict]:
+def _ordered(vals, order) -> list:
+    """vals in the order of `order` first (the 그룹 list), then as they come."""
+    if not order:
+        return list(vals)
+    pos = {str(v): i for i, v in enumerate(order)}
+    return sorted(vals, key=lambda v: (pos.get(str(v), len(pos)), 0))
+
+
+def _texts(t: Table, col, rows) -> list:
+    vals = t.values(col)
+    out = []
+    for i in rows:
+        c = _text(vals[i])
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def axis_cats(spec: 'GraphSpec', tables: dict, which: str) -> list:
+    """The categories of an XY axis shown as 범주 ('x' / 'y'; [] = numbers),
+    shared by every series."""
+    cats = []
+    for s in spec.series:
+        if not s.visible:
+            continue
+        t, rows = _rows_of(s, tables)
+        col = s.x if which == 'x' else s.y
+        if t is None or col not in t.columns:
+            continue
+        flag = s.x_cat if which == 'x' else s.y_cat
+        if flag or not t.is_numeric(col):
+            cats += [c for c in _texts(t, col, rows) if c not in cats]
+    return _ordered(cats, spec.cat_order)
+
+
+def xy_parts(s: Series, tables: dict, sx=1.0, sy=1.0, xcats=None, ycats=None) -> list[dict]:
     """[{key, x, y, err, n}]: one part per split value (one part without split);
-    x, y numeric; non-numeric x become 0, 1, … with the names in 'ticks'."""
+    x, y numeric; categories (text columns, or x_cat / y_cat) become 0, 1, …
+    with the names in 'ticks' (xcats / ycats: the shared list of every series)."""
     t, rows = _rows_of(s, tables)
     if t is None or s.y not in t.columns:
         return []
@@ -425,25 +587,29 @@ def xy_parts(s: Series, tables: dict, sx=1.0, sy=1.0) -> list[dict]:
     else:
         groups[''] = rows
     xs_all = t.values(s.x) if s.x in t.columns else list(range(len(t.rows)))
-    numeric_x = s.x not in t.columns or t.is_numeric(s.x)
+    numeric_x = s.x not in t.columns or (t.is_numeric(s.x) and not s.x_cat)
     cats = []
     if not numeric_x:
-        for i in rows:
-            c = _text(xs_all[i])
-            if c not in cats:
-                cats.append(c)
-    yv = t.numbers(s.y)
+        cats = list(xcats) if xcats else _texts(t, s.x, rows)
+    ycat = s.y_cat or not t.is_numeric(s.y)
+    if ycat:
+        ycl = list(ycats) if ycats else _texts(t, s.y, rows)
+        yraw = t.values(s.y)
+        yv = np.array([ycl.index(_text(v)) if _text(v) in ycl else math.nan for v in yraw], float)
+    else:
+        yv = t.numbers(s.y)
     ev = t.numbers(s.err) if s.err and s.err in t.columns else None
     parts = []
     for key, idx in groups.items():
         if numeric_x:
             x = np.array([_num(xs_all[i]) for i in idx], float)
         else:
-            x = np.array([cats.index(_text(xs_all[i])) for i in idx], float)
+            x = np.array([cats.index(_text(xs_all[i])) if _text(xs_all[i]) in cats else math.nan
+                          for i in idx], float)
         y = yv[idx]
         e = ev[idx] if ev is not None else None
         n = np.ones(len(idx), int)
-        if s.agg in ('mean', 'median'):
+        if s.agg in ('mean', 'median') and not ycat:
             if s.agg_by and s.agg_by in t.columns:
                 by = [_text(v) for v in np.array(t.values(s.agg_by), object)[idx]]
             else:
@@ -470,12 +636,13 @@ def xy_parts(s: Series, tables: dict, sx=1.0, sy=1.0) -> list[dict]:
             e = np.array(ae) if s.agg_err != 'none' else None
         if numeric_x and sx != 1:
             x = x * sx
-        if sy != 1:
+        if sy != 1 and not ycat:
             y = y * sy
             e = e * abs(sy) if e is not None else None
         order = np.argsort(x, kind='stable')
         parts.append({'key': key, 'x': x[order], 'y': y[order],
-                      'err': e[order] if e is not None else None, 'n': n[order], 'ticks': cats})
+                      'err': e[order] if e is not None else None, 'n': n[order], 'ticks': cats,
+                      'yticks': ycl if ycat else []})
     return parts
 
 
@@ -499,7 +666,7 @@ def categories(spec: GraphSpec, tables: dict) -> list:
     for s in spec.series:
         if s.visible:
             cats += [c for c in category_values(s, tables) if c not in cats]
-    return cats
+    return _ordered(cats, spec.cat_order)
 
 
 def _label(s: Series, i: int) -> str:
@@ -508,12 +675,15 @@ def _label(s: Series, i: int) -> str:
 
 def plotted_table(spec: GraphSpec, tables: dict, only=None) -> Table:
     """Every value the graph draws, one row per point (only: series indexes)."""
+    if spec.chart in CORR_CHARTS:
+        return corr_long_table(spec, tables)
+    tables = view_tables(spec, tables)
     pick = [i for i, s in enumerate(spec.series) if s.visible and (only is None or i in only)]
     if spec.chart in CATEGORY_CHARTS:
         rows = []
         for i in pick:
             s = spec.series[i]
-            for c, v in category_values(s, tables, spec.y.scale).items():
+            for c, v in category_values(s, tables, _vscale(spec)).items():
                 rows += [[_label(s, i), c, float(x)] for x in v]
         return Table('그래프에 쓰인 데이터', ['series', 'category', 'value'], rows)
     if spec.chart == 'hist':
@@ -546,12 +716,19 @@ def plotted_table(spec: GraphSpec, tables: dict, only=None) -> Table:
         return Table('그래프에 쓰인 데이터', ['series', 'x', 'y', 'z'], rows)
     rows = []
     agg = any(spec.series[i].agg != 'none' for i in pick)
+    xc, yc = axis_cats(spec, tables, 'x'), axis_cats(spec, tables, 'y')
     for i in pick:
         s = spec.series[i]
-        for p in xy_parts(s, tables, spec.x.scale, spec.y.scale):
-            ticks = p['ticks']
+        for p in xy_parts(s, tables, spec.x.scale, spec.y.scale, xc, yc):
+            ticks, yt = p['ticks'], p['yticks']
             for j in range(len(p['x'])):
+                if not (np.isfinite(p['x'][j]) and np.isfinite(p['y'][j])):
+                    continue
                 xv = ticks[int(p['x'][j])] if ticks else float(p['x'][j])
+                if yt:
+                    rows.append([_label(s, i), p['key'], xv, yt[int(p['y'][j])], ''] +
+                                ([int(p['n'][j])] if agg else []))
+                    continue
                 e = float(p['err'][j]) if p['err'] is not None else ''
                 rows.append([_label(s, i), p['key'], xv, float(p['y'][j]), e] + ([int(p['n'][j])] if agg else []))
     return Table('그래프에 쓰인 데이터', ['series', 'part', 'x', 'y', 'err'] + (['n'] if agg else []), rows)
@@ -559,11 +736,12 @@ def plotted_table(spec: GraphSpec, tables: dict, only=None) -> Table:
 
 def summary_table(spec: GraphSpec, tables: dict, only=None) -> Table:
     """n, mean, SD, SEM, median, min, max per series and category (bar, box, …)."""
+    tables = view_tables(spec, tables)
     rows = []
     for i, s in enumerate(spec.series):
         if not s.visible or (only is not None and i not in only):
             continue
-        for c, v in category_values(s, tables, spec.y.scale).items():
+        for c, v in category_values(s, tables, _vscale(spec)).items():
             v = v[np.isfinite(v)]
             n = int(v.size)
             rows.append([_label(s, i), c, n,
@@ -572,6 +750,11 @@ def summary_table(spec: GraphSpec, tables: dict, only=None) -> Table:
                          float(v.min()) if n else math.nan, float(v.max()) if n else math.nan])
     return Table('그래프 요약 (평균 · SD · SEM)', ['series', 'category', 'n', 'mean', 'sd', 'sem', 'median',
                                               'min', 'max'], rows)
+
+
+def _vscale(spec: GraphSpec) -> float:
+    """Scale of the value axis of a category chart."""
+    return spec.x.scale if spec.horizontal else spec.y.scale
 
 
 def _no_agg(s: Series) -> Series:
@@ -602,14 +785,14 @@ def _ls(s: Series):
     return 'none' if s.line_style == 'none' else s.line_style
 
 
-def _draw_xy(ax, s: Series, i, tables, handles, sx=1.0, sy=1.0):
+def _draw_xy(ax, s: Series, i, tables, handles, sx=1.0, sy=1.0, xcats=None, ycats=None):
     from matplotlib.lines import Line2D
 
     color = s.color or PALETTE[i % len(PALETTE)]
     ecolor = s.err_color or color
     first = True
     ticks = []
-    for p in xy_parts(s, tables, sx, sy):
+    for p in xy_parts(s, tables, sx, sy, xcats, ycats):
         x, y, e = p['x'], p['y'], p['err']
         ticks = p['ticks'] or ticks
         if not len(x):
@@ -641,38 +824,69 @@ def _draw_xy(ax, s: Series, i, tables, handles, sx=1.0, sy=1.0):
     return ticks
 
 
-def _draw_categories(ax, spec: GraphSpec, tables, handles):
+def _orient(horiz) -> dict:
+    """boxplot / violinplot orientation (matplotlib 3.10 'orientation', older 'vert')."""
+    import matplotlib
+
+    new = tuple(int(x) for x in matplotlib.__version__.split('.')[:2]) >= (3, 10)
+    if new:
+        return {'orientation': 'horizontal' if horiz else 'vertical'}
+    return {'vert': not horiz}
+
+
+def _draw_categories(ax, spec: GraphSpec, tables, handles) -> dict:
+    """Bars / points / boxes / violins per category. Series that share a
+    category stand side by side; a series alone in its categories (colour =
+    the category) sits in the middle. Returns {(series index, category):
+    (position, top of what is drawn)} for the significance brackets."""
     from matplotlib.patches import Patch
 
+    horiz = spec.horizontal
     cats = categories(spec, tables)
     shown = [(i, s) for i, s in enumerate(spec.series) if s.visible]
-    n = max(len(shown), 1)
-    w = spec.bar_width / n
+    vals_of = {i: category_values(s, tables, _vscale(spec)) for i, s in shown}
+    present = {c: [i for i, _s in shown if c in vals_of[i]] for c in cats}
+    n = max([len(v) for v in present.values()] or [1])
+    w = spec.bar_width / max(n, 1)
     rng = np.random.default_rng(0)
-    for j, (i, s) in enumerate(shown):
+    where = {}
+
+    def pt(p, v):  # (category position, value) -> (x, y)
+        return (v, p) if horiz else (p, v)
+
+    for i, s in shown:
+        before = set(ax.get_children())
         color = s.color or PALETTE[i % len(PALETTE)]
         ecolor = s.err_color or color
-        vals = category_values(s, tables, spec.y.scale)
-        pos, data = [], []
+        vals = vals_of[i]
+        pos, data, names = [], [], []
         for k, c in enumerate(cats):
             if c in vals:
                 v = vals[c][np.isfinite(vals[c])]
-                pos.append(k - spec.bar_width / 2 + w * (j + 0.5))
+                m = len(present[c])
+                pos.append(k - m * w / 2 + w * (present[c].index(i) + 0.5))
                 data.append(v)
+                names.append(c)
         if not pos:
             continue
         pos = np.array(pos)
+        tops = [float(v.max()) if v.size else math.nan for v in data]
+        means = [float(v.mean()) if v.size else math.nan for v in data]
+        errs = [(_err(v, spec.bar_err) if spec.bar_err != 'none' else 0.0) for v in data]
         if spec.chart == 'bar':
-            means = [float(v.mean()) if v.size else math.nan for v in data]
-            errs = [(_err(v, spec.bar_err) if spec.bar_err != 'none' else 0.0) for v in data]
-            ax.bar(pos, means, w * 0.9, color=color, alpha=spec.bar_alpha, edgecolor=color,
-                   linewidth=s.line_width, zorder=2)
+            (ax.barh if horiz else ax.bar)(pos, means, w * 0.9, color=color, alpha=spec.bar_alpha,
+                                           edgecolor=color, linewidth=s.line_width, zorder=2)
             if spec.bar_err != 'none' and s.err_style != 'none':
-                ax.errorbar(pos, means, yerr=np.nan_to_num(errs), fmt='none', ecolor=ecolor,
-                            elinewidth=s.err_width, capsize=s.capsize, capthick=s.err_width, zorder=3)
+                ek = {'xerr' if horiz else 'yerr': np.nan_to_num(errs)}
+                ax.errorbar(*pt(pos, means), **ek, fmt='none', ecolor=ecolor, elinewidth=s.err_width,
+                            capsize=s.capsize, capthick=s.err_width, zorder=3)
+                tops = [max(t, m + (e if np.isfinite(e) else 0)) for t, m, e in zip(tops, means, errs)]
+            if not spec.bar_points:
+                tops = [m + (e if np.isfinite(e) else 0) for m, e in zip(means, errs)]
         elif spec.chart == 'box':
             bp = ax.boxplot([v if v.size else [math.nan] for v in data], positions=pos, widths=w * 0.8,
-                            patch_artist=True, showfliers=not spec.bar_points, manage_ticks=False)
+                            patch_artist=True, showfliers=not spec.bar_points, manage_ticks=False,
+                            **_orient(horiz))
             for b in bp['boxes']:
                 b.set(facecolor=color, alpha=spec.bar_alpha, edgecolor=color, linewidth=s.line_width)
             for k in ('whiskers', 'caps', 'medians'):
@@ -683,30 +897,154 @@ def _draw_categories(ax, spec: GraphSpec, tables, handles):
             ok = [k for k, v in enumerate(data) if v.size > 1]
             if ok:
                 vp = ax.violinplot([data[k] for k in ok], positions=pos[ok], widths=w * 0.9,
-                                   showmeans=False, showmedians=True, showextrema=False)
+                                   showmeans=False, showmedians=True, showextrema=False,
+                                   **_orient(horiz))
                 for b in vp['bodies']:
                     b.set(facecolor=color, alpha=spec.bar_alpha, edgecolor=color, linewidth=s.line_width)
                 if 'cmedians' in vp:
                     vp['cmedians'].set(color=color, linewidth=s.line_width * 1.5)
         elif spec.chart == 'strip':
-            means = [float(v.mean()) if v.size else math.nan for v in data]
-            errs = [(_err(v, spec.bar_err) if spec.bar_err != 'none' else 0.0) for v in data]
             half = w * 0.35
-            ax.hlines(means, pos - half, pos + half, colors=color, linewidth=s.line_width * 1.5, zorder=4)
+            (ax.vlines if horiz else ax.hlines)(means, pos - half, pos + half, colors=color,
+                                                linewidth=s.line_width * 1.5, zorder=4)
             if spec.bar_err != 'none' and s.err_style != 'none':
-                ax.errorbar(pos, means, yerr=np.nan_to_num(errs), fmt='none', ecolor=ecolor,
+                ek = {'xerr' if horiz else 'yerr': np.nan_to_num(errs)}
+                ax.errorbar(*pt(pos, means), **ek, fmt='none', ecolor=ecolor,
                             elinewidth=s.err_width, capsize=s.capsize, capthick=s.err_width, zorder=4)
+                tops = [max(t, m + (e if np.isfinite(e) else 0)) for t, m, e in zip(tops, means, errs)]
         if spec.bar_points or spec.chart == 'strip':
             for p, v in zip(pos, data):
                 jit = rng.uniform(-1, 1, v.size) * w * spec.point_jitter * 2
-                ax.plot(p + jit, v, ls='none', alpha=s.alpha, zorder=5, **_marker_kw(s, color))
+                ax.plot(*pt(p + jit, v), ls='none', alpha=s.alpha, zorder=5, **_marker_kw(s, color))
+        for p, c, t in zip(pos, names, tops):
+            where[(i, c)] = (float(p), t)
+        for a in set(ax.get_children()) - before:  # the window picks a series by its artists
+            a.set_gid(f'series:{i}')
         if s.legend:
             handles.append((Patch(facecolor=color, edgecolor=color, alpha=max(spec.bar_alpha, 0.35)),
                             _label(s, i)))
-    ax.set_xticks(range(len(cats)))
-    ax.set_xticklabels(cats)
-    if cats:
-        ax.set_xlim(-0.6, len(cats) - 0.4)
+    if horiz:
+        ax.set_yticks(range(len(cats)))
+        ax.set_yticklabels(cats)
+        if cats:
+            ax.set_ylim(len(cats) - 0.4, -0.6)  # first category on top
+    else:
+        ax.set_xticks(range(len(cats)))
+        ax.set_xticklabels(cats)
+        if cats:
+            ax.set_xlim(-0.6, len(cats) - 0.4)
+    return where
+
+
+# ---- significance (stats.py) ----
+
+def stats_options(spec: GraphSpec, tables: dict) -> dict:
+    """What a significance test can compare: {name: ({category: values},
+    [series indexes])}. Series of one Y column that sit alone in their
+    categories (colour = the category) count as one; others one each."""
+    tabs = view_tables(spec, tables)
+    shown = [(i, s) for i, s in enumerate(spec.series) if s.visible]
+    vals = {i: category_values(s, tabs, _vscale(spec)) for i, s in shown}
+    cats = categories(spec, tabs)
+    keys = {}
+    for i, s in shown:
+        keys.setdefault(s.y if s.auto else f'#{i}', []).append(i)
+    out = {}
+    for k, idx in keys.items():
+        seen, disjoint = set(), True
+        for i in idx:
+            if seen & set(vals[i]):
+                disjoint = False
+            seen |= set(vals[i])
+        if disjoint and (len(idx) > 1 or k.startswith('#') is False):
+            merged = {}
+            for i in idx:
+                merged.update(vals[i])
+            name = k if not k.startswith('#') else _label(spec.series[idx[0]], idx[0])
+            out[name] = ({c: merged[c] for c in cats if c in merged}, idx)
+        else:
+            for i in idx:
+                out[_label(spec.series[i], i)] = ({c: vals[i][c] for c in cats if c in vals[i]}, [i])
+    return out
+
+
+def stats_groups(spec: GraphSpec, tables: dict) -> tuple[dict, list]:
+    """{category: values} compared by the test and the series they come from."""
+    opts = stats_options(spec, tables)
+    if not opts:
+        return {}, []
+    return opts.get(spec.stats.series) or next(iter(opts.values()))
+
+
+def stats_result(spec: GraphSpec, tables: dict):
+    from . import stats as ST
+
+    groups, _pick = stats_groups(spec, tables)
+    st = spec.stats
+    pairs = ST.pairs_for(list(groups), st.pairs_mode, st.ref, st.pairs)
+    return ST.run(groups, st.method, pairs, st.tail, st.correction, st.paired, st.alpha)
+
+
+def _draw_stats(ax, spec: GraphSpec, tables, where: dict, res):
+    """Brackets with stars / p values over the compared categories."""
+    from . import stats as ST
+
+    st = spec.stats
+    groups, pick = stats_groups(spec, tables)
+    cats = list(groups)
+    horiz = spec.horizontal
+
+    def loc(c):
+        return next((where[(i, c)] for i in pick if (i, c) in where), None)
+
+    lo, hi = ax.get_xlim() if horiz else ax.get_ylim()
+    span = abs(hi - lo) or 1.0
+    gap, tip = st.gap * span, st.tip * span
+    items = []
+    for a, b, p in res.pairs:
+        text = ST.mark(p, st.display, st.levels, st.alpha, st.ns)
+        la, lb = loc(a), loc(b)
+        if not text or la is None or lb is None:
+            continue
+        items.append((abs(cats.index(a) - cats.index(b)), la, lb, text, a, b))
+    items.sort(key=lambda t: t[0])
+    placed = []
+    font = {'size': st.font_size, 'weight': 'bold' if st.bold else 'normal',
+            'color': spec.tick_font.color}
+    fam = st.font_family or spec.font_family
+    if fam:
+        font['family'] = fam
+    top_all = max([v[1] for v in where.values() if np.isfinite(v[1])] or [hi])
+    peak = top_all
+    for _d, la, lb, text, a, b in items:
+        x0, x1 = sorted((la[0], lb[0]))
+        inside = [v[1] for (i, c), v in where.items() if x0 - 1e-9 <= v[0] <= x1 + 1e-9 and np.isfinite(v[1])]
+        y = max(inside or [top_all]) + gap
+        for px0, px1, py in placed:
+            if px0 <= x1 + 1e-9 and x0 <= px1 + 1e-9:
+                y = max(y, py + gap * (1.6 if st.display != 'stars' else 1.3))
+        placed.append((x0, x1, y))
+        if st.bracket == 'tick':
+            cs, vs = [x0, x0, x1, x1], [y - tip, y, y, y - tip]
+        else:
+            cs, vs = [x0, x1], [y, y]
+        xs, ys = (vs, cs) if horiz else (cs, vs)
+        ax.plot(xs, ys, color=spec.tick_font.color, lw=st.line_width, solid_capstyle='butt', zorder=6,
+                gid='stats', clip_on=False)
+        mid = (x0 + x1) / 2
+        if horiz:
+            ax.text(y + gap * 0.15, mid, text, ha='left', va='center', rotation=270, fontdict=font,
+                    zorder=7, gid='stats')
+        else:
+            ax.text(mid, y + (gap * 0.05 if text != 'ns' else gap * 0.12), text, ha='center',
+                    va='bottom', fontdict=font, zorder=7, gid='stats')
+        peak = max(peak, y)
+    if placed:  # room for the last marks (autoscaled axes)
+        room = peak + gap * (1.6 if st.display != 'stars' else 1.1)
+        if horiz:
+            ax.plot([room], [cats and 0], alpha=0, gid='stats')
+        else:
+            ax.plot([cats and 0], [room], alpha=0, gid='stats')
 
 
 def _draw_hist(ax, spec: GraphSpec, tables, handles):
@@ -812,6 +1150,53 @@ def _tick_fonts(ax, spec: GraphSpec):
             t.label1.update_from(ticks[0].label1)
 
 
+LEGEND_RIGHT_AUTO = 30  # % of the figure width for a 그래프 오른쪽 legend on 자동
+
+
+def _legend_band(fig, ax, spec, labels, prop) -> list:
+    """A 그래프 위 / 오른쪽 legend gets a band of its own (owner request
+    2026-12-01, v0.77): the names wrap to the band, and with the automatic
+    layout the plot area keeps the rest, so long names never squeeze the axes
+    (they made the x axis a stub in the FRAP graph).  Returns the wrapped labels."""
+    from matplotlib.font_manager import FontProperties
+
+    from . import plot_text
+
+    fp = FontProperties(**{k: v for k, v in prop.items() if k in ('size', 'weight', 'style', 'family')})
+    pt = fp.get_size_in_points()
+    px = fig.dpi / 72
+    handle = (2.0 + 0.4 + 0.8) * pt * px  # handle length + text pad + border, in font sizes
+    ncol = max(1, spec.legend_ncol)
+    fw, fh = fig.bbox.width, fig.bbox.height
+    right = spec.legend_loc == 'right'
+    if right:
+        frac = (spec.legend_space or LEGEND_RIGHT_AUTO) / 100
+        room = fw * frac / ncol - handle - 6 * px
+    else:
+        room = fw * 0.92 / ncol - handle - 6 * px
+    labels = [plot_text.wrap(lab, max(room, 3 * pt * px), fig, fp) for lab in labels]
+    if not spec.plot_auto:
+        return labels  # placed by hand: no band, the plot stays where it was put
+    if right:
+        gs = fig.add_gridspec(1, 2, width_ratios=[1 - frac, frac], wspace=0)
+        ax.set_subplotspec(gs[0, 0])
+    else:
+        if spec.legend_space:
+            frac = spec.legend_space / 100
+        else:
+            rows = [labels[i:i + ncol] for i in range(0, len(labels), ncol)]
+            lines = sum(max(lab.count('\n') + 1 for lab in r) for r in rows) + (1 if spec.legend_title else 0)
+            frac = (lines * pt * 1.3 + 2 * pt) * px / max(fh, 1)
+        frac = min(max(frac, 0.04), 0.6)
+        gs = fig.add_gridspec(2, 1, height_ratios=[frac, 1 - frac], hspace=0)
+        ax.set_subplotspec(gs[1, 0])
+    band = fig.add_subplot(gs[0, 1] if right else gs[0, 0])
+    band.set_axis_off()
+    band.set_gid('legend-band')
+    band.set_navigate(False)
+    return labels
+
+
 def draw(fig, spec: GraphSpec, tables) -> dict:
     """Draw the graph on a matplotlib Figure; returns the artists the window
     lets the user drag or edit: {'ax', 'legend', 'texts', 'title', 'xlabel', 'ylabel'}."""
@@ -819,9 +1204,17 @@ def draw(fig, spec: GraphSpec, tables) -> dict:
 
     from . import frap  # noqa: F401  Korean font fallback for group / image names
 
-    tabs = {t.name: t for t in tables} if not isinstance(tables, dict) else tables
+    tabs = view_tables(spec, tables)
     fig.clear()
     fig.set_facecolor(spec.background)
+    if spec.chart in CORR_CHARTS:
+        fig.set_layout_engine('constrained')
+        ax, info = _draw_corr(fig, spec, tabs)
+        title = ax.figure.suptitle(spec.title, **{'fontsize': spec.title_font.size,
+                                                  'fontweight': 'bold' if spec.title_font.bold else 'normal'}) \
+            if spec.title else None
+        return {'ax': ax, 'legend': None, 'texts': [], 'title': title, 'xlabel': ax.xaxis.label,
+                'ylabel': ax.yaxis.label, 'stats': None, **info}
     if spec.plot_auto:
         fig.set_layout_engine('constrained')
         ax = fig.add_subplot(111)
@@ -830,22 +1223,42 @@ def draw(fig, spec: GraphSpec, tables) -> dict:
         ax = fig.add_axes((spec.plot_x, spec.plot_y, max(spec.plot_w, 0.02), max(spec.plot_h, 0.02)))
     ax.set_facecolor(spec.background)
     handles = []
-    xticks = []
-    if spec.chart in CATEGORY_CHARTS:
-        _draw_categories(ax, spec, tabs, handles)
+    xticks, yticks = [], []
+    stats_res = None
+    cat = spec.chart in CATEGORY_CHARTS
+    if cat:
+        where = _draw_categories(ax, spec, tabs, handles)
+        if spec.stats.on:
+            try:
+                stats_res = stats_result(spec, tabs)
+                _draw_stats(ax, spec, tabs, where, stats_res)
+            except Exception:  # noqa: BLE001  a test that cannot run draws no marks
+                import traceback
+
+                traceback.print_exc()
     elif spec.chart == 'hist':
         _draw_hist(ax, spec, tabs, handles)
     elif spec.chart == 'heatmap':
         _draw_heatmap(fig, ax, spec, tabs, handles)
     else:
+        xc, yc = axis_cats(spec, tabs, 'x'), axis_cats(spec, tabs, 'y')
         for i, s in enumerate(spec.series):
             if s.visible:
-                xticks = _draw_xy(ax, s, i, tabs, handles, spec.x.scale, spec.y.scale) or xticks
+                before = set(ax.get_children())
+                xticks = _draw_xy(ax, s, i, tabs, handles, spec.x.scale, spec.y.scale, xc, yc) or xticks
+                for a in set(ax.get_children()) - before:  # the window picks a series by its artists
+                    a.set_gid(f'series:{i}')
         if xticks:
             ax.set_xticks(range(len(xticks)))
             ax.set_xticklabels(xticks)
-    _axis(ax, 'x', spec.x, spec, ticks_fixed=spec.chart in CATEGORY_CHARTS or bool(xticks))
-    _axis(ax, 'y', spec.y, spec)
+        if yc:
+            yticks = yc
+            ax.set_yticks(range(len(yc)))
+            ax.set_yticklabels(yc)
+        if spec.calc.reg_on and not xticks and not yc:
+            _draw_regression(ax, spec, tabs)
+    _axis(ax, 'x', spec.x, spec, ticks_fixed=(cat and not spec.horizontal) or bool(xticks))
+    _axis(ax, 'y', spec.y, spec, ticks_fixed=(cat and spec.horizontal) or bool(yticks))
     for side, on in (('top', spec.spine_top), ('right', spec.spine_right)):
         ax.spines[side].set_visible(on)
     for sp in ax.spines.values():
@@ -888,13 +1301,16 @@ def draw(fig, spec: GraphSpec, tables) -> dict:
                       bbox_transform=ax.transAxes)
         else:
             kw.update(loc=loc if loc in LEGEND_LOCS else 'best')
-        legend = ax.legend([h for h, _ in handles], [lab for _, lab in handles], **kw)
+        labels = [lab for _, lab in handles]
+        if loc in ('above', 'right'):
+            labels = _legend_band(fig, ax, spec, labels, prop)
+        legend = ax.legend([h for h, _ in handles], labels, **kw)
         for txt in legend.get_texts():
             txt.set_color(lf.color)
         if legend.get_title() is not None:
             legend.get_title().set_color(lf.color)
-        if loc == 'custom' or not spec.plot_auto:
-            legend.set_in_layout(False)
+        if loc in ('custom', 'above', 'right') or not spec.plot_auto:
+            legend.set_in_layout(False)  # above / right: the band keeps its room
     texts = []
     for tb in spec.texts:
         d = _font(Font(tb.size, tb.bold, tb.italic, tb.color), spec.font_family)
@@ -906,7 +1322,7 @@ def draw(fig, spec: GraphSpec, tables) -> dict:
         texts.append(txt)
     _tick_fonts(ax, spec)
     return {'ax': ax, 'legend': legend, 'texts': texts, 'title': title,
-            'xlabel': ax.xaxis.label, 'ylabel': ax.yaxis.label}
+            'xlabel': ax.xaxis.label, 'ylabel': ax.yaxis.label, 'stats': stats_res}
 
 
 def save_figure(path, spec: GraphSpec, tables) -> str:
@@ -952,3 +1368,670 @@ def measure_graph(rows: list, title: str, name: str, folder: str = '') -> GraphD
     spec.x.label = by
     spec.y.label = y
     return GraphData(title, [t], spec, name, folder)
+
+
+# ---------------------------------------------------------------------------
+# 축 배치 (Mapping) -> series, 그룹
+# ---------------------------------------------------------------------------
+
+def value_columns(spec: GraphSpec) -> list:
+    """The Y columns the mapping draws as values (categories excluded)."""
+    m = spec.mapping
+    if spec.chart in CATEGORY_CHARTS and m.y_cat and not m.x_cat:
+        return [m.x] if m.x else []
+    if spec.chart in CATEGORY_CHARTS and m.y_cat:
+        return []
+    return [y for y in m.ys if y]
+
+
+def category_column(spec: GraphSpec) -> str:
+    """The column whose values are the categories ('' = none)."""
+    m = spec.mapping
+    if spec.chart in CATEGORY_CHARTS:
+        if m.y_cat and not m.x_cat:
+            return m.ys[0] if m.ys else ''
+        return m.x
+    if spec.chart == 'xy':
+        if m.x_cat and m.x:
+            return m.x
+        if m.y_cat and m.ys:
+            return m.ys[0]
+    return ''
+
+
+def group_column(spec: GraphSpec) -> str:
+    """The column the 그룹 list picks values of: the category axis, else the
+    colour column."""
+    c = category_column(spec)
+    if c:
+        return c
+    col = spec.mapping.color
+    return col if col and col != '@y' else ''
+
+
+def group_values(spec: GraphSpec, tables: dict) -> list:
+    """[(value, n rows)] of the group column, in the 그룹 order."""
+    tabs = tables if isinstance(tables, dict) else {t.name: t for t in tables}
+    col = group_column(spec)
+    t = tabs.get(spec.mapping.table)
+    if t is None or col not in t.columns:
+        return []
+    counts = {}
+    for v in t.values(col):
+        k = _text(v)
+        counts[k] = counts.get(k, 0) + 1
+    return [(k, counts[k]) for k in _ordered(list(counts), spec.cat_order)]
+
+
+def build_series(spec: GraphSpec, tables: dict) -> GraphSpec:
+    """Make spec.series from spec.mapping (when on): one series per Y column
+    and colour value; styles of series with the same name are kept, series of
+    other tables stay (overlays such as fitted curves)."""
+    m = spec.mapping
+    tabs = tables if isinstance(tables, dict) else {t.name: t for t in tables}
+    t = tabs.get(m.table)
+    if not m.on or t is None:
+        return spec
+    old = {(s.key or s.label): s for s in spec.series if s.table == m.table}
+    keep = [s for s in spec.series if s.table != m.table]
+    cat = spec.chart in CATEGORY_CHARTS
+    spec.horizontal = bool(cat and m.y_cat and not m.x_cat)
+    gcol = group_column(spec)
+    if cat:
+        cat_col = category_column(spec)
+        vals = value_columns(spec)
+    elif spec.chart == 'hist':
+        cat_col, vals = '', [y for y in m.ys if y]
+    else:
+        cat_col, vals = m.x, [y for y in m.ys if y][:1 if spec.chart == 'heatmap' else None]
+    vals = [v for v in vals if v in t.columns]
+    color = m.color
+    if color not in ('', '@y') and color not in t.columns:
+        color = '@y'
+    made = []
+    if color in ('', '@y'):
+        for v in vals:
+            made.append((v, '', '', v))
+    else:
+        cv = _ordered(_texts(t, color, range(len(t.rows))), spec.cat_order if color == gcol else [])
+        hid = set(spec.cat_hidden) if color == gcol else set()
+        for v in vals:
+            for c in cv:
+                if c in hid:
+                    continue
+                made.append((v, color, c, c if len(vals) == 1 else f'{v} · {c}'))
+    out = []
+    for k, (y, where, equals, label) in enumerate(made):
+        s = old.get(label)
+        new = Series(table=m.table, label=label, key=label)
+        if s is not None:
+            for f in STYLE_FIELDS + ('legend', 'visible', 'label'):
+                setattr(new, f, getattr(s, f))
+        else:
+            new.color = PALETTE[k % len(PALETTE)] if color != '' else PALETTE[0]
+            if cat:
+                new.marker_size = 3.5
+            elif spec.chart == 'xy' and m.agg == 'none' and not m.x_cat:
+                new.style = 'marker'
+        new.auto = True
+        if spec.horizontal:
+            new.x, new.y = cat_col, y
+        elif cat:
+            new.x, new.y = cat_col, y
+        else:
+            new.x, new.y = (m.x if spec.chart != 'hist' else ''), y
+            new.x_cat = bool(m.x_cat and m.x and spec.chart == 'xy')
+            new.y_cat = bool(m.y_cat and spec.chart == 'xy')
+            new.z = m.z if spec.chart == 'heatmap' else ''
+            new.agg = m.agg if spec.chart == 'xy' and not new.y_cat else 'none'
+            new.agg_err = m.err
+            if m.agg != 'none' and m.err != 'none':
+                new.err_style = new.err_style if new.err_style != 'none' else 'bar'
+        new.where, new.equals = where, equals
+        if gcol and spec.cat_hidden:
+            new.hide_col, new.hide = gcol, list(spec.cat_hidden)
+        out.append(new)
+    spec.bar_err = m.err
+    spec.series = out + keep
+    # axis names follow the columns unless typed
+    xs = [m.x] if m.x else []
+    if spec.chart == 'hist':
+        names = (', '.join(vals), 'count' if not spec.hist_density else 'density')
+    elif spec.horizontal:
+        names = (', '.join(vals), cat_col)
+    else:
+        names = (m.x, ', '.join(vals) if not (cat and not vals) else '')
+    for a, name in zip((spec.x, spec.y), names):
+        if not a.label or a.label in _auto_names(tabs, m) or a.label == '':
+            a.label = name
+    del xs
+    return spec
+
+
+def _auto_names(tabs, m: Mapping) -> set:
+    t = tabs.get(m.table)
+    cols = set(t.columns) if t is not None else set()
+    out = set(cols) | {'count', 'density'}
+    ys = [y for y in m.ys if y]
+    for k in range(2, len(ys) + 1):
+        out.add(', '.join(ys[:k]))
+    return out
+
+
+def text_columns(t: Table) -> list:
+    return [c for c in t.columns if not t.is_numeric(c)]
+
+
+def guess_mapping(spec: GraphSpec, tables: dict, table: str = '') -> Mapping:
+    """A starting 축 배치 for a table: the tool's own columns when its graph
+    uses that table, else a text column with several values as categories
+    and the first measurement as the value."""
+    tabs = tables if isinstance(tables, dict) else {t.name: t for t in tables}
+    first = next((s for s in spec.series if s.table in tabs), None)
+    name = table or (first.table if first else next(iter(tabs), ''))
+    t = tabs.get(name)
+    m = Mapping(on=False, table=name)
+    if t is None:
+        return m
+    nums = [c for c in t.numeric_columns() if c not in ('timepoint', 'label', 'n', 'shown')]
+    texts = [c for c in t.columns if c not in nums]
+    cats = [c for c in ('group', 'image', 'region', 'roi', 'cell', 'channel') if c in t.columns
+            and len(set(t.values(c))) > 1]
+    cats += [c for c in texts if c not in cats and 1 < len(set(t.values(c))) < max(len(t.rows), 2)]
+    if first is not None and first.table == name:
+        m.x = first.x
+        m.ys = list(dict.fromkeys(s.y for s in spec.series if s.table == name and s.y))
+        m.x_cat = spec.chart in CATEGORY_CHARTS or bool(first.x and not t.is_numeric(first.x))
+        if first.split:
+            m.color = first.split
+        elif first.where and all(s.where == first.where for s in spec.series if s.table == name):
+            m.color = first.where
+        else:
+            m.color = '@y'
+        m.err = spec.bar_err if spec.chart in CATEGORY_CHARTS else first.agg_err
+        m.agg = first.agg if spec.chart == 'xy' else 'none'
+        m.z = first.z
+        return m
+    if any(' › ' in c for c in t.columns):
+        # 통합 데이터 (v0.68): band (or group / cell) as categories, the first feature value as Y
+        for k in ('band', 'group', 'cell', 'frame'):
+            if k in t.columns and len(set(t.values(k))) > 1:
+                m.x, m.x_cat = k, k != 'frame'
+                break
+        else:
+            m.x, m.x_cat = (cats[0], True) if cats else ('', False)
+        m.ys = [c for c in nums if ' › ' in c][:1]
+        m.color = '@y'
+        return m
+    m.x = cats[0] if cats else (nums[0] if nums else '')
+    m.x_cat = bool(cats)
+    ys = [c for c in nums if c != m.x]
+    m.ys = ys[:1]
+    m.color = '@y'
+    return m
+
+
+def recommend_chart(m: Mapping, tables: dict) -> str:
+    """'strip' (점 그림) for values per category, 'xy' for two numbers."""
+    return 'strip' if m.x_cat or m.y_cat else 'xy'
+
+
+# ---------------------------------------------------------------------------
+# 점 하나 = (unit), 상관 행렬 / 상관 비교, XY 회귀 (owner request 2026-11-14)
+# ---------------------------------------------------------------------------
+
+IMAGE_KEYS = ('image_id', 'image', '이미지', 'file', 'name')
+GROUP_KEYS = ('group', '그룹')
+ID_COLUMNS = ('cell', 'label', 'n_rows', 'timepoint', 'roi', 'particle', 'track', 'index')
+
+
+def _key_column(t: Table, unit: str) -> str:
+    for c in (IMAGE_KEYS if unit == 'image' else GROUP_KEYS):
+        if c in t.columns:
+            return c
+    return ''
+
+
+def unit_table(t: Table, unit: str) -> Table:
+    """The table with one row per image (their mean) or per group; the same
+    table when unit is 'rows' or it has no image / group column."""
+    if unit not in ('image', 'group') or getattr(t, '_unit', '') == unit:
+        return t
+    key = _key_column(t, unit)
+    if not key:
+        return t
+    from . import graph_calc
+
+    nums = [c for c in t.numeric_columns() if c != key]
+    keep = [c for c in GROUP_KEYS + IMAGE_KEYS if c in t.columns and c != key and c not in nums] \
+        if unit == 'image' else []
+    keys = [_text(v) for v in t.values(key)]
+    order, means, counts = graph_calc.sample_means(keys, {c: t.numbers(c) for c in nums})
+    first = {}
+    for i, k in enumerate(keys):
+        first.setdefault(k, i)
+    rows = []
+    for j, k in enumerate(order):
+        r = [k] + [t.rows[first[k]][t.index(c)] for c in keep] + [counts[j]]
+        rows.append(r + [float(means[c][j]) for c in nums])
+    out = Table(t.name, [key] + keep + ['n_rows'] + nums, rows, dict(t.labels), dict(t.column_sets))
+    out._unit = unit
+    return out
+
+
+def view_tables(spec: GraphSpec, tables) -> dict:
+    """Tables as the graph uses them: the 축 배치 / 상관 표 aggregated by
+    mapping.unit (점 하나 =)."""
+    tabs = tables if isinstance(tables, dict) else {t.name: t for t in tables}
+    unit = spec.mapping.unit
+    if unit == 'rows':
+        return tabs
+    out = dict(tabs)
+    for name in {spec.mapping.table, spec.calc.table}:
+        if name in out:
+            out[name] = unit_table(out[name], unit)
+    return out
+
+
+def calc_table(spec: GraphSpec, tables) -> Table | None:
+    tabs = view_tables(spec, tables)
+    name = spec.calc.table or spec.mapping.table or next(iter(tabs), '')
+    return tabs.get(name)
+
+
+def calc_columns(spec: GraphSpec, t: Table, which: str) -> list:
+    """X / Y columns of the correlation: picked ones, a column set, or every
+    number column (ids left out)."""
+    c = spec.calc
+    if which == 'y' and c.yset == '@x' and not c.ys:
+        return calc_columns(spec, t, 'x')
+    picked, cset = (c.xs, c.xset) if which == 'x' else (c.ys, c.yset)
+    nums = t.numeric_columns()
+    if picked:
+        return [x for x in picked if x in nums]
+    if cset and cset in t.column_sets:
+        return [x for x in t.column_sets[cset] if x in nums]
+    return [x for x in nums if x not in ID_COLUMNS and x not in GROUP_KEYS + IMAGE_KEYS]
+
+
+def _calc_rows(spec: GraphSpec, t: Table, extra=None) -> list:
+    c = spec.calc
+    rows = list(range(len(t.rows)))
+    for col, val in ((c.where, c.equals),) + tuple(extra or ()):
+        if col and col in t.columns:
+            vals = t.values(col)
+            rows = [i for i in rows if _text(vals[i]) == val]
+    return rows
+
+
+def _calc_values(spec: GraphSpec, t: Table, cols, rows, log) -> dict:
+    out = {}
+    for col in cols:
+        v = t.numbers(col)[rows]
+        if log:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                v = np.where(v > 0, np.log10(v), np.nan)
+        out[col] = v
+    return out
+
+
+def calc_groups(spec: GraphSpec, t: Table) -> list:
+    g = spec.calc.group
+    if not g or g not in t.columns:
+        return []
+    vals = _ordered(_texts(t, g, _calc_rows(spec, t)), spec.cat_order if g == group_column(spec) else [])
+    return [v for v in vals if v != '' and v not in set(spec.cat_hidden)]
+
+
+def corr_matrix_of(spec: GraphSpec, t: Table, extra=None) -> dict:
+    from . import graph_calc
+
+    xs, ys = calc_columns(spec, t, 'x'), calc_columns(spec, t, 'y')
+    rows = _calc_rows(spec, t, extra)
+    cx = _calc_values(spec, t, xs, rows, spec.calc.log_x)
+    cy = _calc_values(spec, t, ys, rows, spec.calc.log_y)
+    vals, ns = graph_calc.corr_matrix(cx, cy, spec.calc.method)
+    why = [[graph_calc.why_nan(cx[x], cy[y], t.label(x), t.label(y)) for x in xs] for y in ys]
+    return {'xs': xs, 'ys': ys, 'vals': vals, 'ns': ns, 'p': graph_calc.corr_p(vals, ns), 'why': why,
+            'cx': cx, 'cy': cy}
+
+
+def corr_result(spec: GraphSpec, tables) -> dict | None:
+    """상관 행렬: one matrix; 상관 비교: one per group plus the A vs B
+    difference (Fisher z) or the all-group heterogeneity (Cochran Q)."""
+    from . import graph_calc
+
+    t = calc_table(spec, tables)
+    if t is None:
+        return None
+    if spec.chart == 'corr':
+        res = corr_matrix_of(spec, t)
+        res['table'] = t
+        return res
+    groups = calc_groups(spec, t)
+    c = spec.calc
+    per = {g: corr_matrix_of(spec, t, ((c.group, g),)) for g in groups}
+    base = corr_matrix_of(spec, t)
+    res = {'xs': base['xs'], 'ys': base['ys'], 'groups': groups, 'per': per, 'table': t}
+    if c.compare == 'all' or len(groups) < 2:
+        if len(groups) >= 2:
+            q = graph_calc.corr_heterogeneity_p([per[g]['vals'] for g in groups],
+                                                [per[g]['ns'] for g in groups])
+            res['q_p'] = graph_calc.correct(q, c.correction)
+            res['q_p_raw'] = q
+        return res
+    a = c.a if c.a in per else groups[0]
+    b = c.b if c.b in per and c.b != a else next(g for g in groups if g != a)
+    pa, pb = per[a], per[b]
+    raw = graph_calc.corr_diff_p(pa['vals'], pa['ns'], pb['vals'], pb['ns'])
+    res.update(a=a, b=b, diff=pb['vals'] - pa['vals'], p_raw=raw, p=graph_calc.correct(raw, c.correction))
+    n_ok = int(np.isfinite(raw).sum())
+    res['expected'] = n_ok * 0.05
+    res['n_tests'] = n_ok
+    return res
+
+
+def corr_long_table(spec: GraphSpec, tables) -> Table:
+    """그래프에 쓰인 데이터 of a 상관 행렬 / 상관 비교 (Mito Analyzer
+    `_correlations.csv` content; A vs B sorted by |Δ|)."""
+    from . import graph_calc
+
+    res = corr_result(spec, tables)
+    if res is None:
+        return Table('그래프에 쓰인 데이터', [], [])
+    t = res['table']
+    if spec.chart == 'corr':
+        rows = []
+        for i, y in enumerate(res['ys']):
+            for j, x in enumerate(res['xs']):
+                ps = graph_calc.pair_stats(res['cx'][x], res['cy'][y])
+                rows.append([t.label(y), t.label(x), ps['pearson_r'], ps['r2'], ps['p_value'],
+                             ps['spearman_rho'], ps['spearman_p'], ps['n'], ps['note']])
+        return Table('그래프에 쓰인 데이터', ['Y', 'X', 'Pearson r', 'R²', 'p', 'Spearman ρ', 'Spearman p',
+                                       'n', '이유'], rows)
+    m = graph_calc.METHODS.get(spec.calc.method, 'r')
+    if 'diff' in res:
+        a, b = res['a'], res['b']
+        rows = []
+        for i, y in enumerate(res['ys']):
+            for j, x in enumerate(res['xs']):
+                rows.append([t.label(y), t.label(x), res['per'][a]['vals'][i, j], int(res['per'][a]['ns'][i, j]),
+                             res['per'][b]['vals'][i, j], int(res['per'][b]['ns'][i, j]), res['diff'][i, j],
+                             res['p_raw'][i, j], res['p'][i, j], graph_calc.stars(res['p'][i, j])])
+        rows.sort(key=lambda r: -abs(r[6]) if math.isfinite(r[6]) else 0)
+        return Table('그래프에 쓰인 데이터', ['Y', 'X', f'{a} {m}', f'{a} n', f'{b} {m}', f'{b} n',
+                                       'Δ (B − A)', 'p (Fisher z)', 'p (보정)', '표시'], rows)
+    cols = ['Y', 'X']
+    for g in res['groups']:
+        cols += [f'{g} {m}', f'{g} n']
+    cols += ['p (Cochran Q)', 'p (보정)']
+    rows = []
+    for i, y in enumerate(res['ys']):
+        for j, x in enumerate(res['xs']):
+            r = [t.label(y), t.label(x)]
+            for g in res['groups']:
+                r += [res['per'][g]['vals'][i, j], int(res['per'][g]['ns'][i, j])]
+            q = res.get('q_p_raw')
+            r += [q[i, j] if q is not None else math.nan,
+                  res['q_p'][i, j] if q is not None else math.nan]
+            rows.append(r)
+    return Table('그래프에 쓰인 데이터', cols, rows)
+
+
+def _short(name: str, n=22) -> str:
+    return name if len(name) <= n else name[:n - 1] + '…'
+
+
+def _heat(fig, ax, vals, xs, ys, cmap, lim, numbers, fontsize, marks=None, title=''):
+    im = ax.imshow(np.ma.masked_invalid(vals), cmap=cmap, vmin=-lim, vmax=lim, aspect='auto',
+                   interpolation='nearest')
+    ax.set_xticks(range(len(xs)))
+    ax.set_xticklabels([_short(x) for x in xs], rotation=60, ha='right', rotation_mode='anchor')
+    ax.set_yticks(range(len(ys)))
+    ax.set_yticklabels([_short(y) for y in ys])
+    ax.tick_params(length=0, labelsize=fontsize)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    if title:
+        ax.set_title(title, fontsize=fontsize + 1)
+    if numbers and vals.size <= 100:
+        for i in range(vals.shape[0]):
+            for j in range(vals.shape[1]):
+                v = vals[i, j]
+                txt = '–' if not np.isfinite(v) else f'{v:.2f}'
+                if marks is not None and marks[i][j]:
+                    txt += '\n' + marks[i][j]
+                ax.text(j, i, txt, ha='center', va='center', fontsize=max(fontsize - 1.5, 5),
+                        color='white' if np.isfinite(v) and abs(v) > lim * 0.6 else 'black')
+    elif marks is not None:
+        for i in range(vals.shape[0]):
+            for j in range(vals.shape[1]):
+                if marks[i][j]:
+                    ax.text(j, i, marks[i][j], ha='center', va='center', fontsize=fontsize)
+    return im
+
+
+def _cbar(cb, label, fs):
+    cb.set_label(label, fontsize=fs + 1)
+    cb.ax.tick_params(labelsize=fs)
+    cb.outline.set_visible(False)
+
+
+def _draw_corr(fig, spec: GraphSpec, tables) -> tuple:
+    """상관 행렬 / 상관 비교; returns (first axes, art info for the window)."""
+    from . import graph_calc
+
+    res = corr_result(spec, tables)
+    fs = spec.tick_font.size
+    m = graph_calc.METHODS.get(spec.calc.method, 'r')
+    if res is None or not res['xs'] or not res['ys']:
+        ax = fig.add_subplot(111)
+        ax.text(0.5, 0.5, '상관을 계산할 숫자 열이 없습니다', ha='center', va='center', transform=ax.transAxes)
+        ax.set_axis_off()
+        return ax, {}
+    t = res['table']
+    xs = [t.label(x) for x in res['xs']]
+    ys = [t.label(y) for y in res['ys']]
+    if spec.chart == 'corr':
+        ax = fig.add_subplot(111)
+        im = _heat(fig, ax, res['vals'], xs, ys, 'RdBu_r', 1.0, spec.calc.numbers, fs)
+        if spec.colorbar:
+            _cbar(fig.colorbar(im, ax=ax, shrink=0.85), m, fs)
+        return ax, {'corr': res, 'axes': [ax]}
+    groups = res['groups']
+    if len(groups) < 2:
+        ax = fig.add_subplot(111)
+        ax.text(0.5, 0.5, '비교할 그룹이 2개 이상 있어야 합니다 (그룹 열)', ha='center', va='center',
+                transform=ax.transAxes)
+        ax.set_axis_off()
+        return ax, {}
+    if 'diff' in res:
+        a, b = res['a'], res['b']
+        axes = [fig.add_subplot(1, 3, k + 1) for k in range(3)]
+        _heat(fig, axes[0], res['per'][a]['vals'], xs, ys, 'RdBu_r', 1.0, spec.calc.numbers, fs,
+              title=f'{a} (n = {int(res["per"][a]["ns"].max())})')
+        im = _heat(fig, axes[1], res['per'][b]['vals'], xs, ys, 'RdBu_r', 1.0, spec.calc.numbers, fs,
+                   title=f'{b} (n = {int(res["per"][b]["ns"].max())})')
+        marks = [[graph_calc.stars(p) for p in row] for row in res['p']]
+        d = res['diff']
+        lim = float(np.nanmax(np.abs(d))) if np.isfinite(d).any() else 1.0
+        im2 = _heat(fig, axes[2], d, xs, ys, 'PuOr_r', max(lim, 0.1), spec.calc.numbers, fs, marks,
+                    title='Δ (B − A)')
+        for k in (1, 2):
+            axes[k].set_yticklabels([])
+        if spec.colorbar:
+            _cbar(fig.colorbar(im, ax=axes[:2], shrink=0.8, location='bottom'), m, fs)
+            _cbar(fig.colorbar(im2, ax=axes[2], shrink=0.8, location='bottom'), 'Δ', fs)
+        return axes[0], {'corr': res, 'axes': axes}
+    k = len(groups)
+    axes = [fig.add_subplot(1, k + 1, i + 1) for i in range(k + 1)]
+    im = None
+    for i, g in enumerate(groups):
+        im = _heat(fig, axes[i], res['per'][g]['vals'], xs, ys, 'RdBu_r', 1.0, False, fs,
+                   title=f'{g} (n = {int(res["per"][g]["ns"].max())})')
+        if i:
+            axes[i].set_yticklabels([])
+    q = res.get('q_p')
+    if q is not None:
+        with np.errstate(divide='ignore'):
+            lq = -np.log10(q)
+        axes[-1].imshow(np.ma.masked_invalid(lq), cmap='Greys', vmin=0, vmax=3, aspect='auto',
+                        interpolation='nearest')
+        axes[-1].set_xticks(range(len(xs)))
+        axes[-1].set_xticklabels([_short(x) for x in xs], rotation=60, ha='right', rotation_mode='anchor')
+        axes[-1].set_yticks([])
+        axes[-1].tick_params(length=0, labelsize=fs)
+        axes[-1].set_title('그룹 사이 차이 (Cochran Q)', fontsize=fs + 1)
+        for i in range(q.shape[0]):
+            for j in range(q.shape[1]):
+                s = graph_calc.stars(q[i, j])
+                if s:
+                    axes[-1].text(j, i, s, ha='center', va='center', fontsize=fs, color='white')
+    if spec.colorbar and im is not None:
+        _cbar(fig.colorbar(im, ax=axes[:-1], shrink=0.8, location='bottom'), m, fs)
+    return axes[0], {'corr': res, 'axes': axes}
+
+
+def corr_cell(spec: GraphSpec, art: dict, ax, x: float, y: float):
+    """(x column, y column, group or '') of the matrix cell under a click."""
+    res = (art or {}).get('corr')
+    if not res or ax not in art.get('axes', []):
+        return None
+    j, i = int(round(x)), int(round(y))
+    if not (0 <= j < len(res['xs']) and 0 <= i < len(res['ys'])):
+        return None
+    k = art['axes'].index(ax)
+    group = ''
+    if spec.chart == 'corrcmp':
+        if 'diff' in res:
+            group = res['a'] if k == 0 else res['b'] if k == 1 else ''
+        elif k < len(res['groups']):
+            group = res['groups'][k]
+    return res['xs'][j], res['ys'][i], group
+
+
+def corr_cell_text(spec: GraphSpec, art: dict, ax, x, y) -> str:
+    """Hover text of a matrix cell: r · n · p and why it is undefined."""
+    cell = corr_cell(spec, art, ax, x, y)
+    if cell is None:
+        return ''
+    res = art['corr']
+    t = res['table']
+    i, j = res['ys'].index(cell[1]), res['xs'].index(cell[0])
+    src = res if spec.chart == 'corr' else res['per'].get(cell[2]) if cell[2] else None
+    head = f'{t.label(cell[1])} × {t.label(cell[0])}'
+    if src is None:
+        if 'diff' in res:
+            return f'{head}\nΔ = {res["diff"][i, j]:.3f}, p = {res["p"][i, j]:.3g}'
+        return head
+    v, n, p = src['vals'][i, j], int(src['ns'][i, j]), src['p'][i, j]
+    why = src['why'][i][j]
+    return f'{head}\n{"r" if spec.calc.method == "r" else "ρ"} = {v:.3f} · n = {n} · p = {p:.3g}' + \
+        (f'\n{why}' if why else '')
+
+
+def scatter_spec(spec: GraphSpec, x: str, y: str, group: str = '') -> GraphSpec:
+    """The XY graph of one matrix cell (click on 상관 행렬): points + regression."""
+    out = GraphSpec(chart='xy')
+    out.mapping = Mapping(on=True, table=spec.calc.table or spec.mapping.table, x=x, x_cat=False, ys=[y],
+                          color='@y', unit=spec.mapping.unit)
+    out.calc = Calc(**{**asdict(spec.calc), 'reg_on': True})
+    if group and spec.calc.group:
+        out.calc.where, out.calc.equals = spec.calc.group, group
+    out.x.log, out.y.log = spec.calc.log_x, spec.calc.log_y
+    out.title = f'{y} × {x}' + (f' ({group})' if group else '')
+    return out
+
+
+def _reg_points(spec: GraphSpec, tables, ax_scale=(1.0, 1.0)) -> list:
+    """(label, colour, x, y) per regression line: all visible series pooled,
+    or one per series (reg_split)."""
+    parts = []
+    for i, s in enumerate(spec.series):
+        if not s.visible:
+            continue
+        xs, ys = [], []
+        for p in xy_parts(_no_agg(s), tables, *ax_scale):
+            if p['ticks'] or p['yticks']:
+                continue
+            xs.append(np.asarray(p['x'], float))
+            ys.append(np.asarray(p['y'], float))
+        if xs:
+            parts.append((_label(s, i), s.color, np.concatenate(xs), np.concatenate(ys)))
+    if not spec.calc.reg_split and parts:
+        return [('', '#000000', np.concatenate([p[2] for p in parts]), np.concatenate([p[3] for p in parts]))]
+    return parts
+
+
+def regression_rows(spec: GraphSpec, tables) -> list[dict]:
+    from . import graph_calc
+
+    out = []
+    for label, _col, x, y in _reg_points(spec, view_tables(spec, tables), (spec.x.scale, spec.y.scale)):
+        fx, fy = x, y
+        if spec.calc.reg_fit == 'log':
+            with np.errstate(divide='ignore', invalid='ignore'):
+                fx, fy = np.where(x > 0, np.log10(x), np.nan), np.where(y > 0, np.log10(y), np.nan)
+        reg = graph_calc.regression(fx, fy, through_origin=spec.calc.reg_fit == 'origin')
+        rho, p_s, _ = graph_calc.spearman(x, y)
+        out.append(dict(series=label or '전체', fit=REG_FITS.get(spec.calc.reg_fit, ''), **reg,
+                        spearman_rho=rho, spearman_p=p_s, note=graph_calc.why_nan(fx, fy)))
+    return out
+
+
+def _draw_regression(ax, spec: GraphSpec, tables):
+    from . import graph_calc
+
+    c = spec.calc
+    pts = _reg_points(spec, tables, (spec.x.scale, spec.y.scale))
+    lines = []
+    for (label, col, x, y), reg in zip(pts, regression_rows(spec, tables)):
+        ok = np.isfinite(x) & np.isfinite(y)
+        if not np.isfinite(reg['slope']) or ok.sum() < 3:
+            lines.append(f'{label + ": " if label else ""}{reg["note"]}')
+            continue
+        lo, hi = float(np.nanmin(x[ok])), float(np.nanmax(x[ok]))
+        if c.reg_fit == 'log':
+            lo = max(lo, float(np.nanmin(x[ok & (x > 0)])) if (ok & (x > 0)).any() else lo)
+            xx = np.geomspace(max(lo, 1e-12), max(hi, lo * 1.0001), 60)
+            yy = 10 ** (reg['intercept'] + reg['slope'] * np.log10(xx))
+        else:
+            xx = np.linspace(min(lo, 0) if c.reg_fit == 'origin' else lo, hi, 60)
+            yy = reg['intercept'] + reg['slope'] * xx
+        ax.plot(xx, yy, color=col, lw=1.2, zorder=5, gid='regression')
+        rho = reg['spearman_rho'] if 'spearman_rho' in reg else graph_calc.spearman(x, y)[0]
+        lines.append(f'{label + ": " if label else ""}r = {reg["r"]:.3f}, R² = {reg["r2"]:.3f}, '
+                     f'p = {reg["p"]:.3g}, ρ = {rho:.3f}, n = {reg["n"]}')
+    if c.reg_text and lines:
+        ax.text(0.02, 0.98, '\n'.join(lines), transform=ax.transAxes, ha='left', va='top',
+                fontsize=spec.tick_font.size, zorder=11)
+    if c.quadrant != 'none' and pts:
+        x = np.concatenate([p[2] for p in pts])
+        y = np.concatenate([p[3] for p in pts])
+        ok = np.isfinite(x) & np.isfinite(y)
+        if ok.any():
+            f = np.nanmean if c.quadrant == 'mean' else np.nanmedian
+            mx, my = float(f(x[ok])), float(f(y[ok]))
+            ax.axvline(mx, color='#7f7f7f', lw=0.8, ls='--', zorder=1)
+            ax.axhline(my, color='#7f7f7f', lw=0.8, ls='--', zorder=1)
+            xo, yo = x[ok], y[ok]
+            counts = {'I': int(((xo >= mx) & (yo >= my)).sum()), 'II': int(((xo < mx) & (yo >= my)).sum()),
+                      'III': int(((xo < mx) & (yo < my)).sum()), 'IV': int(((xo >= mx) & (yo < my)).sum())}
+            for name, (dx, dy, ha, va) in {'I': (4, 4, 'left', 'bottom'), 'II': (-4, 4, 'right', 'bottom'),
+                                           'III': (-4, -4, 'right', 'top'),
+                                           'IV': (4, -4, 'left', 'top')}.items():
+                ax.annotate(f'{name} ({counts[name]})', (mx, my), xytext=(dx, dy), textcoords='offset points',
+                            ha=ha, va=va, zorder=11,
+                        fontsize=spec.tick_font.size, color='#7f7f7f')
+
+
+def group_summary_table(t: Table, cols: list, group_col: str, control: str = '', groups=None) -> Table:
+    """여러 열 그룹 요약표 (Mito Analyzer group_summary_long): one row per
+    column × group."""
+    from . import graph_calc
+
+    labels = [_text(v) for v in t.values(group_col)]
+    groups = list(groups or dict.fromkeys(labels))
+    rows = graph_calc.group_summary_long({t.label(c): t.numbers(c) for c in cols}, labels, groups,
+                                         control or None)
+    return Table.from_dicts('그룹 요약', rows)

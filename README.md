@@ -28,12 +28,19 @@ feature is added; keep the bracketed words only when the 입자 ROI tab's
 > mode: within those contours] and shape descriptors computed from sub-pixel
 > iso-intensity contours (marching squares) at 50% of each particle's height
 > above its local background;
-> particles were detected within each cell ROI as spots whose scale-normalised
-> Hessian response (as in the FeatureJ Hessian plugin) exceeded the cell's
-> median + 3 × MAD, and delineated by marker-controlled watershed (as in the
-> MorphoLibJ plugin) on the background-subtracted image (grey opening, as in
-> ImageJ's Subtract Background) down to 30% of each spot's peak (or by a
-> manual threshold); FRAP recovery was quantified as the mean intensity of
+> particles were detected within each cell ROI on the image smoothed by a
+> 1-pixel Gaussian minus a 2.8 µm Gaussian background (difference of
+> Gaussians) as peaks exceeding k times the noise standard deviation
+> (estimated from the lower half of the values), with k set so that the
+> expected number of noise peaks per image (Euler characteristic of a smooth
+> Gaussian field) was 0.5 [or k chosen from user-selected borderline
+> particles], delineated down to k/2 by marker-controlled watershed (as in
+> the MorphoLibJ plugin) from h-maxima seeds (3 σ) [alternatively: spots
+> whose scale-normalised Hessian response (as in the FeatureJ Hessian
+> plugin) exceeded the cell's median + 3 × MAD, grown down to 30% of each
+> spot's peak; or a manual threshold]; cell ROIs on holotomography images
+> were the regions above the medium refractive index + 4 σ after a
+> morphological opening, split by a distance-transform watershed; FRAP recovery was quantified as the mean intensity of
 > the bleached region relative to an unbleached reference region (a
 > neighbouring condensate whose intensity varied least over the series, or
 > the unbleached part of the bleached condensate), each after subtracting a
@@ -44,7 +51,34 @@ feature is added; keep the bracketed words only when the 입자 ROI tab's
 > cross-correlation with a key frame (as in Fiji's Correct 3D Drift plugin),
 > and fitted with ImageJ's Curve Fitter "Exponential recovery" function
 > y = a(1 − e^(−kt)) + c to give the mobile fraction a/(1 − c) and the
-> half-time t½ = ln 2/k.
+> half-time t½ = ln 2/k; particles were tracked between frames by
+> linear assignment (frame-to-frame linking and gap closing as in the
+> TrackMate LAP tracker, Jaqaman et al., 2008) with the cost of distance from
+> a predicted position (cell motion by TV-L1 optical flow, neighbourhood
+> template matching and an α-β velocity filter), intensity and area changes,
+> and the per-channel particle intensity taken as the ROI mean minus the
+> median of a surrounding ring, with track reliability scored from the share
+> of uninterrupted links and the frame-to-frame normalised cross-correlation of
+> the surrounding refractive-index pattern; whole cells were followed over time
+> by segmenting them in every frame and linking each cell to the previous
+> frame's cell it overlapped most after a TV-L1 optical-flow prediction, with
+> dividing and border-touching cells excluded and each cell's cytosolic
+> intensity taken as the ROI mean minus the mean of a ring around it that
+> excluded other cells; mitochondrial networks were analysed per
+> cell as in MiNA (Valente et al., 2017), with the mitochondria segmented by
+> a local adaptive threshold and a watershed split of touching objects (as in
+> Mitochondria Analyzer, Chaudhry et al., 2020; or Otsu's threshold per cell)
+> and skeletonised and measured as with the ImageJ Skeletonize and
+> AnalyzeSkeleton plugins (Arganda-Carreras et al., 2010), protein-of-interest
+> puncta found by a white top-hat filter with one threshold per image, and
+> colocalisation given by Pearson's and Manders' coefficients; correlations
+> between groups were compared with Fisher's z test and Cochran's Q;
+> groups were compared with the test given in each
+> figure legend (chosen from Shapiro-Wilk normality and Levene's
+> equal-variance tests: Student's or Welch's t-test, Mann-Whitney U, one-way
+> ANOVA with Tukey's, Welch's ANOVA with Games-Howell or Kruskal-Wallis with
+> Dunn's post hoc test, with Holm correction for multiple pairwise tests)
+> computed with SciPy.
 
 ## Reading raw files
 
@@ -117,7 +151,7 @@ A GUI for working on a whole set of images at once:
   **모든 분석 결과 통합 저장** (save all results), the
   work log (every lasting status message with time and image) and the
   settings (mouse sensitivity). Next to it, the **Tool** menu holds one
-  submenu per feature (LUT, 마커, Crop, 세포질 ROI, 입자 ROI, 강도 측정, Coloc 2, 라인 프로파일, 스택,
+  submenu per feature (LUT, 마커, Crop (no tab: canvas icon), 세포질 ROI, 입자 ROI, 강도 측정, Coloc 2, 라인 프로파일, 스택,
   이미지 정보, Figure) that opens its tab on the right and holds its own saves
   and loads. The **LUT** and **이미지 정보** tabs are always there; the marker
   settings are fixed at the bottom of the LUT tab.
@@ -140,7 +174,7 @@ A GUI for working on a whole set of images at once:
   grid (channels `RI`, `CH0…`): FL is resampled by pixel size around the shared
   image center plus a small automatic registration (at most 2 µm), and in Z
   from `3DFL/OffsetZ` (the center of the FL stack measured from the bottom of
-  the HT volume). Turn off **TCF: HT와 FL을 정렬해 한 이미지로** to get HT and
+  the HT volume). Turn off **Preferences › TCF: HT와 FL을 정렬해 한 이미지로** to get HT and
   FL as two entries instead (`read_image(path, aligned=True)` from Python).
 - **Time series** (TCF, CZI, OIR with a T axis, together with Z): a **T** slider
   under the image. The image follows the slider while it is dragged (each
@@ -278,8 +312,9 @@ A GUI for working on a whole set of images at once:
     `&` intersection, `|` union, `-` difference), shown filled in cyan on the
     image and saved as `<name>_regions.zip` (one ImageJ ROI per cell and
     region, `rgnCCC-R`, the expression in its `region` property) →
-    `<name>_intensity.csv` / `intensity.csv`. Below it, **핵 → 세포막 등거리
-    띠** (`cytosol/radial.py`): every cytosol pixel of a cell with a nucleus
+    `<name>_intensity.csv` / `intensity.csv`.
+  - **핵 → 세포막 등거리 띠** (세포질 ROI tab since v0.57, `cytosol/radial.py`,
+    `cytosol/bands_panel.py`): every cytosol pixel of a cell with a nucleus
     gets its distance from the nucleus, relative (d_nuc / (d_nuc + d_edge),
     Euclidean distance maps; 0 = nucleus edge, 1 = cell edge) or in µm from
     the nucleus outline; the chosen range is cut into n equal bands (default
@@ -287,8 +322,52 @@ A GUI for working on a whole set of images at once:
     with their centre in the band, particle area fraction and particle mean)
     → `<name>_bands.csv` / `bands.csv`, and a graph with any two measured
     columns as axes (cells grey, mean ± SD per band red).
+- **mitoROI** (v0.67, `mito.py`, `mito_panel.py`, `mitoan/` = Mito Analyzer
+  1.8.0's `mina.py`, `mito_objects.py`, `green.py`, `green_cells.py`,
+  `stats.py` unchanged): per cell of the 세포질 ROI tab (edge cells and
+  weak-border neighbours optionally left out), mito objects by an adaptive
+  threshold (rolling ball 1.5 µm, local mean AND 0.5 × Otsu, h-maxima
+  watershed) or MiNA's Otsu per cell or a manual threshold; Lee
+  skeletonisation and an AnalyzeSkeleton-like graph (branches, junctions,
+  end points, networks, donuts, population SD); POI channel: background from
+  the dark gaps, on / off mito means, enrichment, Pearson, Manders, top-hat
+  puncta with one threshold per image (max(Otsu, median + 6 MAD) ×
+  sensitivity), green+ / − by the bright-green cytoplasm fraction. Same
+  numbers as Mito Analyzer for the same ROIs (checked on its synthetic set).
+  Canvas layers, tables 세포 / 미토 조각 / 점 with Mito Analyzer's column
+  names and column sets (상관 행렬 default), export with its file names,
+  `_per_cell.csv` loaded back, batch step.
+- **입자 추적** (v0.66, `tracking.py`, `track_panel.py`; ported from
+  ParticleTracker): the 입자 ROI tab's detection on every frame (cell ROIs as
+  they are, detected per frame with IDs linked by overlap, or none), linked
+  frame to frame by a linear assignment (cost = distance from the predicted
+  position / unit 0.155 µm + 3 |ln intensity ratio| + 1.5 |ln area ratio| +
+  2 × cell change + neighbour-motion term; the prediction from the cell
+  motion (TV-L1 flow of the cell channel), template matching of the
+  particle's neighbourhood (1.7 µm, refined 0.56 µm) and an α-β velocity
+  filter whose residual widens the track's gate from 1.55 up to 2.5 µm),
+  gaps of 1 frame closed by a second assignment, merged / covered frames
+  flagged (area × 1.8 or intensity × 1.6). Measured per channel: ROI mean −
+  ring median (3–8 px, other particles left out), ratio B / A; tracks
+  classed 세포 안 (≥ 50 % of frames in a cell) / 밖 / 짧은 (< 10 frames).
+  Track table, tails on the canvas, tables 입자 추적 · 시점 / 트랙 / 세포 ×
+  시점 for the graph window, export (`<name>_tracks_points.csv`,
+  `_tracks_summary.csv`, `_tracks.zip` with one ROI per particle and frame
+  plus the path; ParticleTracker column names optional), batch step,
+  ParticleTracker `tracks_points` CSVs loaded by 불러오기.
 - **입자 ROI** in each cell's cytosol (or whole cell) of one channel, with a
-  minimum size: **자동 (점 검출)** (v0.14)
+  minimum size: **자동 (유의성)** (v0.65, default; `particle_detect.py`) takes the
+  plane smoothed by a 1 px Gaussian minus a 2.8 µm Gaussian background, the
+  noise σ from the lower half of its values in the region, seeds = h-maxima
+  (3 σ) at least k σ above the median, particles grown by watershed down to
+  k/2 σ, pieces under half a diffraction spot dropped. k gives 0.5 expected
+  noise peaks per image (**허용 노이즈 입자**; Euler characteristic of a
+  Gaussian field with the noise's own smoothness Λ), so it grows with the
+  image area (real TCF fluorescence 1464²: 116 particles, ParticleTracker
+  128, the Hessian mode 1 900). **입자 기준 잡기** sets k (SNR of the faintest
+  particle × 0.98) and a minimum half-max area from nine borderline
+  candidates each, saved per channel name with a scope (all / group / image).
+  **점 모양 강조** is the former automatic mode (v0.14):
   finds spot centres where the scale-normalised Hessian's smaller curvature
   (high for round spots, not for cell or nucleus edges) and the
   background-subtracted intensity both exceed the cell's median + k × MAD
@@ -370,9 +449,11 @@ A GUI for working on a whole set of images at once:
   - Saving: the current projection (RGB with markers + float32 ImageJ stack,
     optionally every timepoint) or a 3D rotation series as a TIFF stack; choose
     **MP4** in the save dialog to get a movie instead (frame rate in the tab).
-- **Crop** regions per image: press `Crop 추가 (드래그)` and drag on the image;
-  repeat for more regions. Each region is listed, numbered on the image, can be
-  previewed alone, deleted, or copied to every image with the same pixel size.
+- **Crop** regions per image: switch on the Crop icon of the canvas toolbar and
+  drag on the image (inside a region: move it); the icon stays on, and with it
+  off the regions are not drawn. Each region is a row under its image in the
+  sidebar (trash glyph, context menu), numbered on the image, can be previewed
+  alone, deleted, or copied to every image with the same pixel size.
 - **Batch LUT**: `전체 이미지에 적용` on a channel copies its LUT to the same
   channel of every loaded image (matched by channel name; by index only between
   files of the same type and channel count). LUTs can be saved and loaded as JSON presets.
@@ -405,6 +486,24 @@ A GUI for working on a whole set of images at once:
   to run the same pipeline on another image set. Opening a project asks
   whether to load everything (images, ROIs, results) or only its settings
   (pipeline) for the images already open.
+
+### 파이프라인 (pipeline, v0.73)
+
+**파일 › 파이프라인…** (`⇧⌘P`) builds an ordered list of stages, Start → Detect → Track → Operation →
+Measurement → End, with review stops (`cytosol/pipeline.py`, `pipeline_window.py`, presets in
+`pipeline_presets.py`; saved as `.cypipe`, JSON `format: cytosol-viewer-pipeline`). Detection and tracking
+stages reuse the tabs' own detection with settings stored in the stage; they make named objects (cells,
+nuclei, cytosol, particles, mito fragments, particle / cell tracks) that keep their parent cell number.
+Operation stages keep / drop objects by conditions (size, shape, intensity, overlap, edge, track class …),
+subtract / add / intersect two objects paired by cell number, merge, dilate / erode, make rings or distance
+bands. Measurement stages measure object × channel like ImageJ Measure (optionally minus a background ring),
+count per parent, and run the distance band, Coloc 2, FRAP and MiNA computations. A review stage pauses the
+run with a band above the canvas (findings chips such as odd nucleus shape in the image list), then it goes
+on. Results land in `<data parent>/Processed/<data>_<pipeline>_<date>_<time>/` (`pipeline.json`,
+`project.cyproj`, `README.txt`, `summary.json`, `progress.jsonl`, `review_log.csv`, `1_통합데이터/`,
+`2_그래프/`, `3_이미지/`). The same runner works headless: `python3 -m cytosol.pipe` (`stages`, `presets`,
+`inspect`, `new`, `edit`, `add`, `validate`, `run [--dry-run]`, `status`, `resume`, `rerun --from`). It
+replaces 일괄 분석 (old batch settings convert) and the 강도 측정 tab. Manual: `docs/*/24-pipeline.md`.
 
 ### Image ID and folder loading
 
@@ -573,27 +672,52 @@ that lays images out as a table with row and column labels:
 
 From Python: `cytosol.figure` (`FigureSpec`, `fill_row_by_channels`, `save_figure`).
 
+### 통합 데이터 (integrated data) and the measure bar (v0.68)
+
+Every measurement is merged by itself into one table per category
+(`cytosol/integrate.py`): per image, per cell, per cell × distance band, per
+particle, per mito fragment and per timepoint. Columns are `feature › column`
+after the key columns (image, image_id, group, cell, band, particle, mito,
+frame); objects (particles, mito fragments, junctions, end points, puncta) get
+their cell and band from their position, and band rows count and average the
+objects inside. Nothing is measured again: the tables are built from the tabs'
+own results, so they equal the original tables. They head the graph editor's
+data list (correlation matrix over the column sets of several features) and are
+exported as `integrated_<category>.csv` + `integrated_columns.csv`. Measuring
+tabs share two buttons fixed at the bottom of the inspector (이 이미지만 측정 /
+전체 이미지 측정, `cytosol/measure_bar.py`); inspector pages never nest a
+scrolling list in the scrolling page.
+
+The UI language (Preferences › 일반 › 언어 / Language: system, 한국어,
+English) switches every open window at once (`cytosol/i18n.py`: the Qt text
+setters pass Korean source text through the table in `cytosol/i18n_en.py`;
+getters return the Korean source so code keys never change). File, image,
+group, channel and ROI names, CSV columns and exported file names are never
+translated, and the language is not saved in projects.
+
 ### 그래프 편집 창 (graph editor)
 
-`View › 현재 탭의 그래프 편집 창` (`Ctrl+G`), `Tool › (feature) › 그래프 편집 창…` or the
-button under each tab's graph opens that graph (FRAP curves and group means, line profile,
-distance bands, Coloc 2 histogram, the measurement tables of 세포질 ROI / 입자 ROI / 강도 측정)
-in its own window: the graph and its settings in the top 70 %, the data in the bottom 30 %.
-It starts as the tab draws it; chart type (XY, bars, dot plot, box, violin, histogram,
-heat map), x / y / error columns, filters, per-value split and mean / median aggregation,
-every series' color, line and marker shape and size, error bar look, axis ranges and tick
-spacing (automatic by default, the values in use shown), log axes, fonts (family, size,
-bold, italic, color), legend (position, title, extra entries) and text boxes can be
-changed. The plot area, title, axis labels, text boxes and legend are objects moved and
-resized on the graph (resize handle; font size for text), the preview zooms like the image
-preview (`Cmd`/`Ctrl`+drag, `[` `]`, `Cmd`/`Ctrl`+wheel), each axis has min / max, tick
-spacing, unit and value scale (e.g. s → min), and any window can take in the results of other
-analyses (or a CSV) from its 데이터 menu; View › 그래프 편집 창 › 새 그래프 opens an empty
-one. Exports: PNG / TIFF / PDF /
-SVG, the plotted data, a selected series, the summary (n, mean, SD, SEM, …) and every result
-table as CSV, and the settings as JSON (`format: cytosol-viewer-graph`, also loadable as a
-style only). Code: `cytosol.graph` (model, drawing), `cytosol.graph_window`,
-`cytosol.graph_sources` (each tab's graph).
+`그래프 › 현재 탭의 그래프 편집 창` (`Ctrl+G`) or `그래프 › (feature)` opens a tab's graph
+(FRAP curves and group means, line profile, distance bands, Coloc 2 histogram, the
+measurement tables of 세포질 ROI / 입자 ROI / 강도 측정) in the one graph window (graphs in
+its sidebar). The **새 그래프** chips (one per analysis, plus CSV) open a step window:
+chart kind (XY, bars, dot plot, box, violin, histogram, heat map; one recommended from the
+table's columns) → axes (each of X and Y as 범주 = categories or 값 = values, several Y
+columns, colour split by Y column or by a column, error bars SD / SEM / 95 % CI) → groups
+(check = drawn, drag = order), with a preview. The inspector has the same steps in its
+**데이터** tab (`GraphSpec.mapping` → `graph.build_series`), the look in **모양** (colours,
+points / lines, axes with range, ticks, unit and value scale, title, legend, fonts, figure,
+text boxes; clicking a part of the graph jumps to its card) and significance marks in
+**통계**: Shapiro-Wilk / Levene data check, a recommended test (t, Welch, Mann-Whitney U,
+paired t, Wilcoxon, one-way ANOVA + Tukey, Welch ANOVA + Games-Howell, Kruskal-Wallis +
+Dunn), one- or two-tailed, Holm / Bonferroni / BH correction, all pairs / against a
+reference / chosen pairs, brackets with stars or p values and a caption sentence
+(`cytosol.stats`, SciPy); their initial look is set in Preferences. The plot area, title,
+axis labels, text boxes and legend are moved and resized on the graph, the preview zooms
+like the image preview. Saved through 파일 › 내보내기 (PNG / TIFF / PDF / SVG, plotted data,
+summary and result tables as CSV, settings JSON `format: cytosol-viewer-graph`). Code:
+`cytosol.graph` (model, drawing), `cytosol.graph_editors` (step window, 축 배치, 그룹,
+statistics editors), `cytosol.graph_window`, `cytosol.graph_sources`, `cytosol.stats`.
 
 Run from source: `python -m cytosol.app [files…]`
 

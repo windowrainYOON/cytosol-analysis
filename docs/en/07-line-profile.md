@@ -2,7 +2,24 @@
 
 [← Manual index](README.md) · [한국어](../ko/07-line-profile.md)
 
-Open or close this tab with **Tool › 라인 프로파일 › 라인 프로파일 탭 열기** (Open 라인 프로파일 tab) in the menu bar. This tab's saves and loads are in the same **라인 프로파일** menu.
+**Since v0.73** there is no 라인 프로파일 tab: turn on the **Line profile** icon at the canvas' top right,
+drag a line on the image, and the per-channel intensity plot appears in the live box under the canvas. The
+row under the plot holds **Line width**, **leave out channels hidden in the LUT**, **0–1 per channel**,
+**Clear Line** and **Export…** (the **Line Profile** kind of 파일 › 내보내기). Line ROIs are read with
+**파일 › 불러오기**. Button names further down are those of the tab up to v0.72; values and files are the same.
+
+The plot's legend (channel names and line colours) is drawn outside the plot, on its left (v0.74): instead
+of the number tiles (line length · per-channel maximum) the plot's white background goes on to the left and
+holds the legend; the plot itself keeps its size and ratio. Saved plot figures (PNG · PDF …) keep the legend
+inside as before.
+
+## Ruler (v0.74)
+
+Turn on the **Ruler** icon at the canvas' top right (next to Line profile) and drag a line on the image to
+measure it. The line has a tick every 1 µm (longer ones every 5 µm and 10 µm) and its length beside the end
+(e.g. `10.3 µm`). `Shift` = horizontal, vertical or 45°. A new line replaces the old one; turning the icon
+off removes the line and its ticks (a temporary line, never saved). Zoomed far out, when 1 µm ticks would be
+too dense, only the 5 µm / 10 µm ticks are drawn.
 
 Plots each channel's raw intensity along a line, like ImageJ's RGB Profiler
 (Plot Profile per channel), in the channel colors, against distance in µm.
@@ -29,6 +46,8 @@ end points in pixels.
 ## Saving
 
 From the **Tool › 라인 프로파일** menu in the menu bar:
+
+> Since v0.59 the saves below are picked in **파일 › 내보내기…** (Export), kind **라인 프로파일**, instead of a menu ([Export window](17-export.md)). The files written are the same.
 
 - **CSV 저장…**: distance plus one column per channel.
 - **그래프 저장 (PNG / PDF / SVG / TIFF)…** (Graph): PNG/TIFF at 300 dpi, PDF or SVG.

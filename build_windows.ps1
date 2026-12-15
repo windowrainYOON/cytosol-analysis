@@ -17,17 +17,18 @@ if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
 & $py -m PyInstaller --noconfirm --clean cytosol_viewer_win.spec
 if ($LASTEXITCODE -ne 0) { throw 'pyinstaller failed' }
 
-$exe = 'dist\Cytosol Viewer\Cytosol Viewer.exe'
-# smoke test of the built exe (windowed app: wait for it explicitly)
-$p = Start-Process -FilePath $exe -ArgumentList '--selftest', 'dist\selftest' -Wait -PassThru
-Get-Content 'dist\selftest\selftest.log'
-if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
-
+# name first, so CI can keep the app when the self-test fails
 $ver = ([regex]::Match((Get-Content cytosol\version.py -Raw), "__version__ = '(.+)'")).Groups[1].Value
 $sha = (git rev-parse --short=7 HEAD 2>$null)
 if (-not $sha) { $sha = 'nogit' }
 $name = "CytosolViewer-$ver-$sha-Windows"
 if ($env:GITHUB_ENV) { "BUILD_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+
+$exe = 'dist\Cytosol Viewer\Cytosol Viewer.exe'
+# smoke test of the built exe (windowed app: wait for it explicitly)
+$p = Start-Process -FilePath $exe -ArgumentList '--selftest', 'dist\selftest' -Wait -PassThru
+Get-Content 'dist\selftest\selftest.log'
+if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
 
 Remove-Item 'dist\CytosolViewer-*-Windows.zip' -ErrorAction SilentlyContinue
 $zip = "dist\$name.zip"

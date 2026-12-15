@@ -52,7 +52,8 @@ R_CTL = 6
 R_GROUP = 10
 R_WINDOW = 12
 ROW = 28
-SW_W, SW_H = 38, 22
+SW_W, SW_H = 40, 22
+SELECT_CAP = 18  # desktop-select-cap
 CHECK = 16
 STEPPER_W = 20
 GAP_GROUP = 12
@@ -85,7 +86,7 @@ def _svg(body: str, w: int, h: int) -> str:
 
 def _icons(scheme: str) -> dict[str, str]:
     t = theme.TOKENS[scheme]
-    accent, white = t['blue'][:7], '#ffffff'
+    accent, white = t['accent'][:7], '#ffffff'
     fill = theme._hex(t['fill'])
     track = f'rgb({fill.red()},{fill.green()},{fill.blue()})'
     track_op = f'{fill.alphaF():.2f}'
@@ -93,17 +94,25 @@ def _icons(scheme: str) -> dict[str, str]:
     sec = theme._hex(t['label-secondary'])
     chev = f'rgb({sec.red()},{sec.green()},{sec.blue()})'
     chev_op = f'{sec.alphaF():.2f}'
-    knob_shadow = '<circle cx="{cx}" cy="11.5" r="9" fill="#000" fill-opacity="0.12"/>'
+    # macOS switch (Toggle component, settings look): knob with a soft
+    # hairline and a small shadow, off track `fill` with an inner hairline
+    knob_shadow = ('<rect x="{x}" y="2.6" width="24" height="18" rx="9" fill="#000" fill-opacity="0.10"/>'
+                   '<rect x="{x}" y="2.2" width="24" height="18.4" rx="9.2" fill="#000" fill-opacity="0.05"/>')
     base = t['background-tertiary'][:7]
 
     def switch(on: bool, disabled: bool = False):
+        # macOS 26 settings switch: a track a little wider than before and a
+        # pill-shaped knob stretched sideways (not a circle)
         op = '0.4' if disabled else '1'
-        cx = 27 if on else 11
-        bg = (f'<rect x="0" y="0" width="38" height="22" rx="11" fill="{accent}"/>' if on else
-              f'<rect x="0" y="0" width="38" height="22" rx="11" fill="{track}" '
-              f'fill-opacity="{track_op}"/>')
-        knob = (knob_shadow.format(cx=cx)
-                + f'<circle cx="{cx}" cy="11" r="9" fill="{white}"/>')
+        x = 14 if on else 2
+        bg = (f'<rect x="0" y="0" width="40" height="22" rx="11" fill="{accent}"/>' if on else
+              f'<rect x="0" y="0" width="40" height="22" rx="11" fill="{track}" '
+              f'fill-opacity="{track_op}"/>'
+              '<rect x="0.25" y="0.25" width="39.5" height="21.5" rx="10.75" fill="none" '
+              'stroke="#000" stroke-opacity="0.10" stroke-width="0.5"/>')
+        knob = (knob_shadow.format(x=x)
+                + f'<rect x="{x}" y="2" width="24" height="18" rx="9" fill="{white}" stroke="#000" '
+                  'stroke-opacity="0.12" stroke-width="0.5"/>')
         return _svg(f'<g opacity="{op}">{bg}{knob}</g>', SW_W, SW_H)
 
     def check(state: str, disabled: bool = False):
@@ -129,6 +138,17 @@ def _icons(scheme: str) -> dict[str, str]:
 
     stroke = (f'fill="none" stroke="{chev}" stroke-opacity="{chev_op}" stroke-width="1.6" '
               'stroke-linecap="round" stroke-linejoin="round"')
+
+    def select_cap(darker: float, op: float = 1.0):
+        a = min(1.0, fill.alphaF() + darker)
+        n = SELECT_CAP
+        k = n / 24  # the 24 px chevron.up.chevron.down glyph scaled into the cap
+        g = (f'<g transform="translate({n * 0.12:.2f} {n * 0.12:.2f}) scale({k * 0.76:.4f})">'
+             f'<path d="m7.5 9.5 4.5-4.5 4.5 4.5M7.5 14.5l4.5 4.5 4.5-4.5" fill="none" '
+             f'stroke="{chev}" stroke-opacity="{chev_op}" stroke-width="2.4" '
+             'stroke-linecap="round" stroke-linejoin="round"/></g>')
+        return _svg(f'<g opacity="{op}"><circle cx="{n / 2}" cy="{n / 2}" r="{n / 2}" '
+                    f'fill="{track}" fill-opacity="{a:.2f}"/>{g}</g>', n, n)
     return {
         'switch_on': switch(True), 'switch_off': switch(False),
         'switch_on_dis': switch(True, True), 'switch_off_dis': switch(False, True),
@@ -148,6 +168,10 @@ def _icons(scheme: str) -> dict[str, str]:
         'xmark': _svg(f'<path d="M3 3 L9 9 M9 3 L3 9" {stroke}/>', 12, 12),
         # chevron.up.chevron.down (Select)
         'updown': _svg(f'<path d="M3 5.5 L6 2.5 L9 5.5 M3 8.5 L6 11.5 L9 8.5" {stroke}/>', 12, 14),
+        # Select cap: round `fill` cap (18) with the chevron pair, a step
+        # darker on hover, faded when disabled
+        'select_cap': select_cap(0.0), 'select_cap_hover': select_cap(0.10),
+        'select_cap_dis': select_cap(0.0, 0.4),
         # Stepper halves
         'up': _svg(f'<path d="M2.5 5 L5 2.5 L7.5 5" {stroke}/>', 10, 7),
         'down': _svg(f'<path d="M2.5 2 L5 4.5 L7.5 2" {stroke}/>', 10, 7),
@@ -179,7 +203,7 @@ R_ROW = 10  # selected row in the sidebar list
 R_INSET_GROUP = 12
 R_MENU = 12
 INSET = 8
-ROW_PAD = 12  # inset row padding = title / section header start (one grid line)
+ROW_PAD = 16  # settings card padding (design system 16) = title / section header start (one grid line)
 CHIP_H = 24
 
 
@@ -200,39 +224,46 @@ def stylesheet(scheme: str | None = None, glass: bool | None = None) -> str:
     more = lambda n, a: _more(n, a, s)  # noqa: E731
     d = icon_dir(s).as_posix()
     url = lambda n: f'url("{d}/{n}.svg")'  # noqa: E731
-    accent = c('blue')
+    accent = c('accent')
     line = tint('label', 0.12)  # hig-glass-line
-    group_bg = tint('background', 0.62)
     region = lambda r: _qrgba(theme.region_color(r, s, glass))  # noqa: E731
+    edge = tint('label', 0.07 if s == 'light' else 0.10)
     if glass:  # the regions are see-through over the window's glass
         surfaces = """
-QMainWindow { background: transparent; }
+QMainWindow, QSplitter, QStatusBar { background: transparent; }
 """
     else:
         surfaces = ''
     return f"""
-/* ---- surfaces: three regions (RegionLayout) told apart by tone and the
-   sidebar's shade, no line, border or radius of their own ---- */
+/* ---- surfaces: the sidebar is the window's own layer; canvas and
+   inspector float on it as rounded boxes with a hairline edge (v0.58) ---- */
 QMainWindow, QDialog {{ background: {c('background-secondary')}; }}
+/* windows the app opens (StepFlow § 3): rounded panel with a soft float shadow */
+QDialog[hig_float="true"] {{ background: transparent; }}
+QFrame#hig_window_panel {{ background: {c('background-secondary')}; border-radius: {theme.WINDOW_RADIUS}px;
+    border: {'none' if s == 'light' else '1px solid ' + c('separator')}; }}
+QMainWindow, QMainWindow > QSplitter {{ background: {region('sidebar')}; }}
 QWidget#hig_sidebar {{ background: {region('sidebar')}; border: none; }}
-QWidget#hig_content {{ background: {region('canvas')}; border: none; }}
-QWidget#hig_inspector {{ background: {region('inspector')}; border: none; }}
+QWidget#hig_content {{ background: {region('canvas')}; border-radius: {theme.BOX_RADIUS}px;
+    border: 1px solid {edge}; }}
+QWidget#hig_inspector {{ background: {region('inspector')}; border-radius: {theme.BOX_RADIUS}px;
+    border: 1px solid {edge}; }}
 QScrollArea, QScrollArea > QWidget > QWidget#qt_scrollarea_viewport,
 QScrollArea > QWidget#qt_scrollarea_viewport {{ background: transparent; border: none; }}
 QSplitter::handle {{ background: transparent; }}
-QStatusBar {{ background: {region('canvas')}; color: {c('label-secondary')}; }}
+QStatusBar {{ background: {region('sidebar')}; color: {c('label-secondary')}; }}
 QStatusBar QLabel {{ color: {c('label-secondary')}; }}
 QStatusBar::item {{ border: none; }}
 
 /* ---- inset group (hig-inset-group): rounded translucent card, title above ---- */
 QGroupBox {{
-    background: {group_bg}; border: 1px solid {line};
+    background: {tint('label', 0.05)}; border: none;
     border-radius: {R_INSET_GROUP}px; margin-top: 24px; padding: 0;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin; subcontrol-position: top left;
     left: {ROW_PAD}px; top: 4px; padding: 0;
-    color: {c('label-secondary')}; font-weight: 600;
+    color: {c('label')}; font-weight: 600;
 }}
 QGroupBox[checkable="true"]::title {{ color: {c('label')}; }}
 QGroupBox[checkable="true"]:!checked::title {{ color: {c('label-secondary')}; }}
@@ -260,18 +291,20 @@ QPushButton:hover {{ background: {more('fill', 0.08)}; }}
 QPushButton:pressed {{ background: {more('fill', 0.18)}; }}
 QPushButton:checked {{ background: {accent}; color: {c('on-accent')}; font-weight: 600; }}
 QPushButton:disabled {{ color: {c('label-tertiary')}; background: {c('fill-quaternary')}; }}
-QPushButton:focus {{ border-color: {tint('blue', 0.45)}; }}
+QPushButton:focus {{ border-color: {tint('accent', 0.45)}; }}
 QPushButton[hig_prominent="true"] {{
     background: {accent}; color: {c('on-accent')}; font-weight: 600;
-    border-bottom: 2px solid {tint('blue', 0.55)};
+    border-bottom: 2px solid {tint('accent', 0.55)};
 }}
-QPushButton[hig_prominent="true"]:hover {{ background: {tint('blue', 0.88)}; }}
-QPushButton[hig_prominent="true"]:pressed {{ background: {tint('blue', 0.65)}; }}
-QPushButton[hig_prominent="true"]:disabled {{ background: {tint('blue', 0.40)}; }}
-QPushButton[hig_destructive="true"] {{ background: transparent; color: {c('red')}; }}
-QPushButton[hig_destructive="true"]:hover {{ background: {tint('red', 0.10)}; }}
-QPushButton[hig_destructive="true"]:pressed {{ background: {tint('red', 0.18)}; }}
-QPushButton[hig_destructive="true"]:disabled {{ color: {tint('red', 0.40)}; }}
+QPushButton[hig_prominent="true"]:hover {{ background: {tint('accent', 0.88)}; }}
+QPushButton[hig_prominent="true"]:pressed {{ background: {tint('accent', 0.65)}; }}
+QPushButton[hig_prominent="true"]:disabled {{ background: {tint('accent', 0.40)}; }}
+/* hig-delete: red squircle (radius 8) with the trash glyph (design system, v0.75) */
+QPushButton[hig_destructive="true"] {{ background: {tint('red', 0.12)}; color: {c('red')};
+    border-radius: 8px; padding: 0 10px 0 8px; }}
+QPushButton[hig_destructive="true"]:hover {{ background: {tint('red', 0.18)}; }}
+QPushButton[hig_destructive="true"]:pressed {{ background: {tint('red', 0.26)}; }}
+QPushButton[hig_destructive="true"]:disabled {{ color: {tint('red', 0.40)}; background: {tint('red', 0.06)}; }}
 QDialogButtonBox QPushButton {{ min-width: 64px; }}
 QToolButton {{
     min-height: {CTL - 4}px; min-width: {CTL - 4}px; border-radius: {R_CAPSULE}px;
@@ -280,8 +313,12 @@ QToolButton {{
 QToolButton:hover {{ background: {c('fill-tertiary')}; }}
 QToolButton:pressed {{ background: {c('fill')}; }}
 QToolButton:checked {{ background: {accent}; }}
-QToolButton:focus {{ border-color: {tint('blue', 0.45)}; }}
+QToolButton:focus {{ border-color: {tint('accent', 0.45)}; }}
 /* toolbar capsule (hig-glass-capsule): icon buttons float on one capsule */
+/* hig-scrubber: the canvas Z / T capsule (height 36, radius 18, floating surface) */
+QWidget#hig_scrubber {{
+    background: {tint('background', 0.72)}; border: 1px solid {line}; border-radius: 18px;
+}}
 QWidget#hig_capsule {{
     background: {tint('background', 0.62)}; border: 1px solid {line};
     border-radius: {(CTL + 6) // 2}px;
@@ -292,7 +329,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox,
 QAbstractSpinBox {{
     background: {c('fill-tertiary')}; color: {c('label')};
     border: 1px solid transparent; border-radius: {R_FIELD}px;
-    selection-background-color: {tint('blue', 0.30)}; selection-color: {c('label')};
+    selection-background-color: {tint('accent', 0.30)}; selection-color: {c('label')};
 }}
 QLineEdit, QComboBox {{ min-height: {CTL - 4}px; padding: 0 {FIELD_PAD}px; }}
 QPlainTextEdit, QTextEdit {{ padding: 4px {FIELD_PAD - 2}px; }}
@@ -301,13 +338,26 @@ QAbstractSpinBox:focus {{ border: 1px solid {accent}; background: {c('background
 QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {{
     color: {c('label-tertiary')}; background: {c('fill-quaternary')};
 }}
-QComboBox {{ padding-right: {FIELD_PAD + 22}px; }}
-QComboBox:hover {{ background: {c('fill-secondary')}; }}
+/* Select (pop-up button): NO box: the value text and a round chevron cap at
+   its end, as wide as the longest choice (theme: size policy Maximum) */
+QComboBox {{
+    background: transparent; border: 1px solid transparent; border-radius: {R_VALUE}px;
+    min-height: {CTL_SM}px; padding: 0 {SELECT_CAP + 6}px 0 2px; color: {c('label')};
+}}
+QComboBox:hover, QComboBox:on {{ background: transparent; }}
+QComboBox:focus {{ border: 1px solid {accent}; background: transparent; }}
+QComboBox:disabled {{ background: transparent; color: {c('label-tertiary')}; }}
 QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: center right;
-    width: 22px; border: none;
+    width: {SELECT_CAP}px; border: none; background: transparent;
 }}
-QComboBox::down-arrow {{ image: {url('updown')}; width: 12px; height: 14px; }}
+QComboBox::down-arrow {{ image: {url('select_cap')}; width: {SELECT_CAP}px; height: {SELECT_CAP}px; }}
+QComboBox::down-arrow:hover, QComboBox::down-arrow:on {{ image: {url('select_cap_hover')}; }}
+QComboBox::down-arrow:disabled {{ image: {url('select_cap_dis')}; }}
+/* an editable combo is a text field with a pop-up: keep the field */
+QComboBox:editable {{
+    background: {c('fill-tertiary')}; border-radius: {R_FIELD}px; padding-left: {FIELD_PAD}px;
+}}
 QComboBox QAbstractItemView {{
     background: {c('background-tertiary')}; border: 1px solid {line};
     border-radius: {R_MENU}px; padding: 6px; outline: none;
@@ -327,6 +377,14 @@ QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{
     background: {c('fill-tertiary')}; }}
 QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{
     background: {c('fill')}; }}
+/* number field next to a slider: a plain input (no stepper arrows) */
+/* (stepper buttons hidden by the sheet: NoButtons collapses the edit field
+   under a style sheet) */
+QAbstractSpinBox[hig_plain="true"] {{ padding: 0 {FIELD_PAD}px; }}
+QAbstractSpinBox[hig_plain="true"]::up-button, QAbstractSpinBox[hig_plain="true"]::down-button {{
+    width: 0px; border: none; }}
+QAbstractSpinBox[hig_plain="true"]::up-arrow, QAbstractSpinBox[hig_plain="true"]::down-arrow {{
+    image: none; width: 0px; height: 0px; }}
 QAbstractSpinBox::up-arrow {{ image: {url('up')}; width: 10px; height: 7px; }}
 QAbstractSpinBox::down-arrow {{ image: {url('down')}; width: 10px; height: 7px; }}
 
@@ -355,7 +413,7 @@ QCheckBox[hig_chip="true"] {{
 }}
 QCheckBox[hig_chip="true"]:hover {{ background: {c('fill-quaternary')}; }}
 QCheckBox[hig_chip="true"]:checked {{
-    background: {tint('blue', 0.16)}; border-color: {accent}; font-weight: 600;
+    background: {tint('accent', 0.16)}; border-color: {accent}; font-weight: 600;
 }}
 QCheckBox[hig_chip="true"]:disabled {{ color: {c('label-tertiary')}; }}
 QCheckBox[hig_chip="true"]::indicator {{ width: 0; height: 0; image: none; }}
@@ -375,9 +433,9 @@ QTabBar {{ background: transparent; }}
 QTabBar::tab {{
     min-height: {CHIP_H}px; padding: 0 {PAD}px; margin: 2px 6px 10px 0;
     border: none; border-radius: {CHIP_H // 2}px;
-    background: {tint('blue', 0.12)}; color: {c('label')}; font-weight: 500;
+    background: {tint('accent', 0.12)}; color: {c('label')}; font-weight: 500;
 }}
-QTabBar::tab:hover {{ background: {tint('blue', 0.20)}; }}
+QTabBar::tab:hover {{ background: {tint('accent', 0.20)}; }}
 QTabBar::tab:selected {{ background: {accent}; color: {c('on-accent')}; font-weight: 600; }}
 QTabBar::close-button {{ image: {url('xmark')}; width: 12px; height: 12px;
     subcontrol-position: right; border-radius: 6px; margin-left: 4px; }}
@@ -390,15 +448,15 @@ QAbstractItemView {{
     alternate-background-color: {c('fill-quaternary')};
     border: 1px solid {line}; border-radius: {R_INSET_GROUP}px;
     outline: none; padding: 2px;
-    selection-background-color: {tint('blue', 0.16)}; selection-color: {c('label')};
+    selection-background-color: {tint('accent', 0.16)}; selection-color: {c('label')};
 }}
 QListView::item, QTreeView::item {{
     min-height: {ROW - 4}px; padding: 2px {FIELD_PAD}px; border-radius: {R_VALUE}px;
 }}
 QListView::item:hover, QTreeView::item:hover, QTableView::item:hover {{
-    background: {tint('blue', 0.06)}; }}
+    background: {tint('accent', 0.06)}; }}
 QListView::item:selected, QTreeView::item:selected, QTableView::item:selected {{
-    background: {tint('blue', 0.16)}; color: {c('label')};
+    background: {tint('accent', 0.16)}; color: {c('label')};
 }}
 QTreeView::branch {{ background: transparent; }}
 QTreeView::branch:has-children:closed {{ image: {url('tri_closed')}; }}
@@ -412,6 +470,10 @@ QHeaderView::section {{
     font-weight: 600; border: none; border-bottom: 1px solid {c('separator')};
 }}
 QHeaderView::section:vertical {{ border-bottom: none; border-right: 1px solid {c('separator')}; }}
+/* a window's stage / item list beside settings cards: the card surface, no
+   outline (owner check 2026-11-25: the outline read as a stray line) */
+QListWidget#hig_sidebar_list {{
+    background: {tint('label', 0.05)}; border: none; border-radius: {R_INSET_GROUP}px; padding: 4px; }}
 /* sidebar list: rows on the panel itself, selection = accent pill + white text */
 QWidget#hig_sidebar QAbstractItemView {{ background: transparent; border: none; padding: 0; }}
 QWidget#hig_sidebar QTreeView::item, QWidget#hig_sidebar QTreeView::item:hover,

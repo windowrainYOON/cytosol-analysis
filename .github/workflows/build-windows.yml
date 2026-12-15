@@ -22,7 +22,10 @@ jobs:
         env:
           PYTHON: python
         run: ./build_windows.ps1
+      # the app is kept even when a self-test step fails (Windows-only layout
+      # checks), so a build can be tried; releases still need a passing test
       - uses: actions/upload-artifact@v4
+        if: always() && env.BUILD_NAME != ''
         with:
           name: ${{ env.BUILD_NAME }}
           path: dist/Cytosol Viewer/

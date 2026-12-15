@@ -23,8 +23,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
-    QProgressDialog,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -34,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from . import ui
 from .coloc import REGRESSIONS, Coloc2Result, Coloc2Settings, ValueType, d2s, run_coloc2
 from .flow import FlowLayout
 from .lut import item_folder, item_stem
@@ -262,7 +261,10 @@ class ColocPanel(QWidget):
         run_all.clicked.connect(self.run_all)
         row.addWidget(run_one, 2)
         row.addWidget(run_all, 1)
-        lay.addLayout(row)
+        self.run_one, self.run_all_btn = run_one, run_all
+        # v0.68: the run buttons live in the inspector's 측정 바 (MainWindow.measure_bar)
+        run_one.hide()
+        run_all.hide()
 
         res = QGroupBox('결과')
         vl = QVBoxLayout(res)
@@ -274,6 +276,10 @@ class ColocPanel(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.itemSelectionChanged.connect(self._row_selected)
         vl.addWidget(self.table, 1)
+        self.table.hide()  # v0.68: the table is in the graph window (데이터), no table in the page
+        from .measure_bar import DataRows
+        self.data_rows = DataRows(win, self.data_tables, 'Coloc 2')
+        vl.addWidget(self.data_rows)
 
         from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
         from matplotlib.figure import Figure
@@ -292,6 +298,7 @@ class ColocPanel(QWidget):
         self.values.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.values.setMinimumHeight(220)
         vl.addWidget(self.values)
+        self.values.hide()  # the values: ROI hover / 실시간 값 박스 / graph window
         self.warn = theme.StatusLabel(kind='warning')
         vl.addWidget(self.warn)
         lay.addWidget(res, 1)
@@ -400,7 +407,7 @@ class ColocPanel(QWidget):
         total = sum(len(j) * len(ts) for _, _, j, ts in plan)
         if not total:
             return 0, []
-        prog = QProgressDialog('Coloc 2 계산 중…', '취소', 0, total, self)
+        prog = ui.Progress('Coloc 2 계산 중…', '취소', 0, total, self)
         prog.setWindowModality(Qt.WindowModality.WindowModal)
         prog.setMinimumDuration(300)
         done, errors = 0, []
@@ -462,19 +469,19 @@ class ColocPanel(QWidget):
         self._run_and_report([it])
 
     def run_all(self):
-        items = [it for it in self.win.items
+        items = [it for it in self.win.analysis_items()
                  if (it.cells is not None and len(it.cells)) or self.whole.isChecked()]
         if not items:
-            QMessageBox.information(self, 'Coloc 2', 'ROI가 있는 이미지가 없습니다.')
+            ui.information(self, 'Coloc 2', 'ROI가 있는 이미지가 없습니다.')
             return
         self._run_and_report(items)
 
     def _check(self, it) -> bool:
         if self.ch1.currentData() == self.ch2.currentData():
-            QMessageBox.information(self, 'Coloc 2', '서로 다른 두 채널을 고르세요.')
+            ui.information(self, 'Coloc 2', '서로 다른 두 채널을 고르세요.')
             return False
         if not self._jobs(it):
-            QMessageBox.information(
+            ui.information(
                 self, 'Coloc 2', '계산할 ROI가 없습니다. 세포질 ROI 탭에서 ROI를 검출하거나 불러오고, '
                                  'ROI 종류(세포 전체/세포질/핵)를 하나 이상 고르세요.')
             return False
@@ -482,24 +489,40 @@ class ColocPanel(QWidget):
 
     def _run_and_report(self, items):
         if self.ch1.currentData() == self.ch2.currentData():
-            QMessageBox.information(self, 'Coloc 2', '서로 다른 두 채널을 고르세요.')
+            ui.information(self, 'Coloc 2', '서로 다른 두 채널을 고르세요.')
             return
         try:
             n, errors = self._run(items)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, 'Coloc 2 실패', str(exc))
+            ui.warning(self, 'Coloc 2 실패', str(exc))
             return
         self.bind(self.win.current)
         msg = f'Coloc 2: ROI {sum(len(it.coloc) for it in items)}개 계산'
         self.status(msg)
         if errors:
-            QMessageBox.warning(self, 'Coloc 2', '일부 ROI는 계산하지 못했습니다:\n' + '\n'.join(errors[:20]))
+            ui.warning(self, 'Coloc 2', '일부 ROI는 계산하지 못했습니다:\n' + '\n'.join(errors[:20]))
         self.win.update_preview()
 
     # ---- results ----------------------------------------------------------------
 
+    def data_tables(self):
+        rows = [{'image_id': it.image_id, 'image': it.label} for it in self.win.analysis_items() for _r in (it.coloc or [])]
+        return [('Coloc 2 · ROI', 'ROI', rows)]
+
+    def bar_status(self):
+        """One line for the 측정 바."""
+        ok = [it for it in self.win.analysis_items() if (it.cells is not None and len(it.cells)) or self.whole.isChecked()]
+        done = [it for it in ok if it.coloc]
+        if not ok:
+            return 'ROI가 있는 이미지가 없습니다.', None
+        if not done:
+            return f'ROI가 있는 이미지 {len(ok)}개 · 아직 계산하지 않았습니다.', None
+        return f'{len(ok)} 이미지 중 {len(done)}개 계산됨', 'success' if len(done) >= len(ok) else None
+
     def _fill_table(self):
+        if hasattr(self, 'data_rows'):
+            self.data_rows.refresh()
         heads = ['ROI', '시점'] + [h for h, _ in SUMMARY] + ['경고']
         self.table.blockSignals(True)
         self.table.clear()
@@ -579,7 +602,7 @@ class ColocPanel(QWidget):
     def save_csv(self):
         it = self.win.current
         if it is None or not it.coloc:
-            QMessageBox.information(self, 'Coloc 2', '저장할 결과가 없습니다. 먼저 계산하세요.')
+            ui.information(self, 'Coloc 2', '저장할 결과가 없습니다. 먼저 계산하세요.')
             return
         default = str(it.path.with_name(f'{item_stem(it)}_coloc2.csv'))
         path, _ = QFileDialog.getSaveFileName(self, 'Coloc 2 CSV 저장', default, 'CSV (*.csv)')
@@ -588,14 +611,14 @@ class ColocPanel(QWidget):
         try:
             n = write_coloc_csv(path, it.coloc)
         except Exception as exc:
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
             return
         self.status(f'Coloc 2 결과 {n}행 저장: {path}')
 
     def save_all(self):
-        items = [it for it in self.win.items if it.coloc]
+        items = [it for it in self.win.analysis_items() if it.coloc]
         if not items:
-            QMessageBox.information(self, 'Coloc 2', '저장할 결과가 없습니다. 먼저 계산하세요.')
+            ui.information(self, 'Coloc 2', '저장할 결과가 없습니다. 먼저 계산하세요.')
             return
         out = QFileDialog.getExistingDirectory(self, 'Coloc 2 결과를 저장할 폴더')
         if not out:
@@ -610,9 +633,9 @@ class ColocPanel(QWidget):
                 records += it.coloc
             n = write_coloc_csv(Path(out) / 'coloc2.csv', records)
         except Exception as exc:
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
             return
-        QMessageBox.information(self, '저장 완료',
+        ui.information(self, '저장 완료',
                                 f'이미지 {len(items)}개의 Coloc 2 결과 {n}행을 저장했습니다.\n{out}')
 
     def _default(self, rec, suffix):
@@ -624,7 +647,7 @@ class ColocPanel(QWidget):
         rec = self.current_record()
         data = self.view.currentData()
         if rec is None or data is None:
-            QMessageBox.information(self, 'Coloc 2', '저장할 그래프가 없습니다.')
+            ui.information(self, 'Coloc 2', '저장할 그래프가 없습니다.')
             return
         path, _ = QFileDialog.getSaveFileName(self, '그래프 저장', self._default(rec, '.png'),
                                               'PNG (*.png);;PDF (*.pdf);;SVG (*.svg);;TIFF (*.tif)')
@@ -639,12 +662,12 @@ class ColocPanel(QWidget):
         try:
             fig.savefig(path, dpi=300)
         except Exception as exc:
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
 
     def save_pdf(self):
         rec = self.current_record()
         if rec is None:
-            QMessageBox.information(self, 'Coloc 2', '저장할 결과가 없습니다.')
+            ui.information(self, 'Coloc 2', '저장할 결과가 없습니다.')
             return
         path, _ = QFileDialog.getSaveFileName(self, 'PDF 리포트 저장', self._default(rec, '.pdf'),
                                               'PDF (*.pdf)')
@@ -654,7 +677,7 @@ class ColocPanel(QWidget):
             save_pdf_report(path, rec)
         except Exception as exc:
             traceback.print_exc()
-            QMessageBox.warning(self, '저장 실패', str(exc))
+            ui.warning(self, '저장 실패', str(exc))
 
 
 def draw_result(ax, rec: ColocRecord, kind, obj):

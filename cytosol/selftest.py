@@ -120,13 +120,42 @@ def run(out_dir) -> int:
     ok = True
 
     only = os.environ.get('CYTOSOL_SELFTEST_ONLY')  # run just these steps (comma separated)
+    # the user's own preferences (initial values, TCF alignment) stay untouched and unused
+    try:
+        from PySide6.QtCore import QSettings
+
+        from .settings import view_settings
+        prefs = out / 'preferences.ini'
+        if prefs.exists():
+            prefs.unlink()
+        view_settings.use_store(QSettings(str(prefs), QSettings.Format.IniFormat))
+        # checks read the Korean texts: the self-test runs in Korean whatever the system language
+        from . import i18n
+        i18n.install()
+        i18n.set_language('ko')
+    except Exception:
+        traceback.print_exc()
+
+    # an exception inside a Qt event handler (paintEvent, …) only prints a
+    # traceback: count it as a failure of the step it happened in
+    uncaught = []
+    prev_hook = sys.excepthook
+
+    def hook(kind, value, tb):
+        uncaught.append(''.join(traceback.format_exception(kind, value, tb)))
+        prev_hook(kind, value, tb)
+
+    sys.excepthook = hook
 
     def step(name, fn):
         nonlocal ok
         if only and name not in only.split(','):
             return
+        del uncaught[:]
         try:
             res = fn()
+            if uncaught:
+                raise AssertionError(f'{len(uncaught)} exception(s) in Qt event handlers:\n{uncaught[0]}')
             log.append(f'ok    {name}' + (f': {res}' if res is not None else ''))
         except Exception:
             ok = False
@@ -144,12 +173,72 @@ def run(out_dir) -> int:
         with h5py.File(p, 'r') as f:
             return int(f['x'][()].sum())
 
+    def preferences_step():
+        """Preferences: TCF alignment out of the sidebar, initial values of
+        the markers and the tabs saved and used by a new window / 새 프로젝트."""
+        from PySide6.QtWidgets import QApplication, QLabel
+
+        from .app import MainWindow
+        from .settings import PreferencesDialog, view_settings
+        app = QApplication.instance() or QApplication([sys.argv[0]])
+        win = MainWindow()
+        if hasattr(win, 'align_tcf') or 'HT와 FL' in ' '.join(
+                w.text() for w in win.sidebar.findChildren(QLabel)):
+            raise AssertionError('TCF alignment option still in the sidebar')
+        if not view_settings.flag('align_tcf'):
+            raise AssertionError('TCF alignment not on by default')
+        dlg = PreferencesDialog(win)
+        dlg.flags['align_tcf'].setChecked(False)
+        if view_settings.flag('align_tcf'):
+            raise AssertionError('TCF alignment preference not stored')
+        dlg.flags['align_tcf'].setChecked(True)
+        # marker initial values (an automatic value switched off = a fixed value)
+        dlg.markers.sb_len.auto_box.setChecked(False)
+        dlg.markers.sb_len.setValue(25)
+        dlg.markers.sb_font.setValue(31)
+        st = view_settings.defaults('markers')
+        if not st or st['state']['sb_len']['value'] != 25:
+            raise AssertionError(f'marker initial values not stored: {st}')
+        # tab initial values
+        win.bands_panel.band_n.setValue(7)
+        win.particle_panel.measure.stat_boxes['Max'].setChecked(True)
+        dlg.save_tab_defaults()
+        dlg.close()
+        win.bands_panel.band_n.setValue(3)
+        win2 = MainWindow()
+        app.processEvents()
+        if win2.markers.sb_len.value() != 25 or win2.markers.sb_font.value() != 31:
+            raise AssertionError('new window did not start with the marker initial values')
+        if win2.bands_panel.band_n.value() != 7 \
+                or not win2.particle_panel.measure.stat_boxes['Max'].isChecked():
+            raise AssertionError('new window did not start with the tab initial values')
+        win.set_dirty(False)
+        win.new_project()
+        if win.bands_panel.band_n.value() != 7:
+            raise AssertionError('새 프로젝트 did not start with the tab initial values')
+        dlg = PreferencesDialog(win)
+        if dlg.markers.sb_len.value() != 25 or not dlg.clear_tabs_btn.isEnabled():
+            raise AssertionError('Preferences did not show the stored initial values')
+        dlg.clear_tab_defaults()
+        dlg.reset_markers()
+        if view_settings.defaults('tabs') or view_settings.defaults('markers'):
+            raise AssertionError('initial values not cleared')
+        dlg.close()
+        for w in (win, win2):
+            w.set_dirty(False)
+            w.close()
+            w.deleteLater()
+        app.processEvents()
+        return 'TCF option, marker + tab initial values'
+
     def design_system():
         """Apple HIG design system (cytosol/theme.py): semantic colours and text
         styles instead of fixed values, no box in a box, StatusIndicator,
         destructive actions with 취소 as the default."""
         from PySide6.QtGui import QPalette
-        from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QPushButton, QWidget
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGroupBox, QLabel,
+                                       QPushButton, QSizePolicy, QWidget)
 
         from . import hig_widgets, theme
         from .app import MainWindow
@@ -158,7 +247,7 @@ def run(out_dir) -> int:
         from . import hig_style
         if not app.property('hig_applied'):
             raise AssertionError('design system not applied')
-        want = theme.color('blue').name()
+        want = theme.color('accent').name()
         if app.palette().color(QPalette.ColorRole.Highlight).name() != want:
             raise AssertionError('accent is not the Highlight role')
         sheet = app.styleSheet()
@@ -205,9 +294,153 @@ def run(out_dir) -> int:
                 raise AssertionError('hint labels not label-secondary')
             red = theme.color('red').name()
             danger = [b for b in win.findChildren(QPushButton) if b.property('hig_destructive')]
-            if len(danger) < 3 or any(
+            from PySide6.QtGui import QAction as _QA
+            danger_acts = [a for a in win.findChildren(_QA) if a.property('hig_destructive')]
+            # the image list's context menu ends with the red remove
+            from .app import MainWindow as _MW
+            w2 = _MW()  # (own window: an image added here would change the checks below)
+            w2._add_item(_synthetic_item())
+            w2.file_list.setCurrentRow(0)
+            lm = w2.list_menu(w2.file_list.topLevelItem(0))
+            danger_acts += [a for a in lm.actions() if a.property('hig_destructive')]
+            lm.deleteLater()
+            w2.set_dirty(False)
+            w2.close()
+            w2.deleteLater()
+            if not danger_acts or any(  # (no destructive push button left since the Crop tab went)
                     b.palette().color(QPalette.ColorRole.ButtonText).name() != red for b in danger):
                 raise AssertionError(f'destructive buttons: {[b.text() for b in danger]}')
+            # 세포질 ROI editing: icon buttons only, the text in the tool tip
+            from .hig_widgets import IconButton
+            rp = win.roi_panel
+            edit = list(rp.tool_btns.values()) + list(rp.edit_buttons.values())
+            bad = [b.text() or b.toolTip() for b in edit
+                   if not isinstance(b, IconButton) or b.icon().isNull() or not b.toolTip()]
+            if bad:
+                raise AssertionError(f'ROI edit buttons without icon / tool tip: {bad}')
+            if rp.edit_buttons['delete'].property('hig_icon_token') != 'red':
+                raise AssertionError('ROI delete icon not red')
+            # Toggle: label before the switch; Select: no box, as wide as its content
+            sws = [b for b in win.findChildren(QCheckBox) if b.property('hig_switch')]
+            if not sws or any(b.layoutDirection() != Qt.LayoutDirection.RightToLeft for b in sws):
+                raise AssertionError('switches: label must come before the switch')
+            combos = [cb for cb in win.findChildren(QComboBox) if not cb.isEditable()]
+            if not combos or any(cb.sizePolicy().horizontalPolicy() != QSizePolicy.Policy.Maximum
+                                 for cb in combos):
+                raise AssertionError('select pop-ups must fit their content')
+            # settings rows: title leading, control at the row end, stepper
+            # text leading, a hairline between rows
+            from PySide6.QtWidgets import QAbstractSpinBox, QFormLayout
+            mp = win.markers
+            spins = [b for b in win.findChildren(QAbstractSpinBox)]
+            if any(not b.alignment() & Qt.AlignmentFlag.AlignLeft for b in spins):
+                raise AssertionError('stepper text must be left-aligned')
+            win.right_tabs.setCurrentWidget(win.marker_tab)
+            app.processEvents()
+            form = mp.sb.layout()
+            if not isinstance(form, QFormLayout) or not form.property('hig_settings') \
+                    or not form.labelAlignment() & Qt.AlignmentFlag.AlignLeft:
+                raise AssertionError('marker card is not a settings card')
+            fld = form.itemAt(0, QFormLayout.ItemRole.FieldRole).geometry()
+            if form.contentsRect().right() - fld.right() > 2:
+                raise AssertionError('settings control not at the row end')
+            # one row height per card; slider rows: slider + plain number field
+            hs = {form.itemAt(r, QFormLayout.ItemRole.LabelRole).geometry().height()
+                  for r in range(form.rowCount())
+                  if form.itemAt(r, QFormLayout.ItemRole.LabelRole) is not None
+                  and form.itemAt(r, QFormLayout.ItemRole.LabelRole).widget().isVisible()}
+            if len(hs) != 1 or min(hs) < theme.SETTINGS_ROW_H:
+                raise AssertionError(f'marker rows of different heights: {hs}')
+            rp_t = win.roi_panel.thr['nuc']
+            if not rp_t['spin'].property('hig_plain') \
+                    or rp_t['spin'].parentWidget() is not rp_t['slider'].parentWidget():
+                raise AssertionError('threshold: slider and plain number field on one row')
+            # 자동 = special value: the switch hides the field, off brings a value back
+            box = mp.sb_font.auto_box
+            box.setChecked(False)
+            if mp.sb_font.value() <= mp.sb_font.minimum() or mp.sb_font.isHidden():
+                raise AssertionError('auto value switch off: no manual value')
+            box.setChecked(True)
+            if mp.sb_font.value() != mp.sb_font.minimum() or not mp.sb_font.isHidden():
+                raise AssertionError('auto value switch on: field not hidden')
+            # 자동 / 수동 modes: a switch, only the chosen inputs shown
+            win.show_tab('particle_tab')
+            pp = win.particle_panel
+            pp.method_combo.setCurrentIndex(2)
+            app.processEvents()
+            if not pp.thr_manual.isChecked() or pp.spot_k.isVisibleTo(pp) \
+                    or not pp.thr_spin.isVisibleTo(pp) or pp.noise.isVisibleTo(pp):
+                raise AssertionError('particle 수동: only the threshold row should show')
+            pp.method_combo.setCurrentIndex(0)
+            app.processEvents()
+            if pp.thr_spin.isVisibleTo(pp) or pp.spot_k.isVisibleTo(pp) \
+                    or not pp.noise.isVisibleTo(pp) or not pp.calib_btn.isVisibleTo(pp):
+                raise AssertionError('particle 자동 (유의성): noise + 기준 rows only')
+            pp.method_combo.setCurrentIndex(1)
+            app.processEvents()
+            if pp.thr_spin.isVisibleTo(pp) or not pp.spot_k.isVisibleTo(pp) or pp.noise.isVisibleTo(pp):
+                raise AssertionError('particle 점 모양 강조: only the spot rows should show')
+            # particle 검출 자동화: the diameter only behind 세부 설정
+            if pp.spot_size.isVisibleTo(pp) or not pp.details_btn.isVisibleTo(pp):
+                raise AssertionError('particle 검출 자동화: diameter shown / no 세부 설정')
+            pp.set_details_open(True)
+            if not pp.spot_size.isVisibleTo(pp) or not pp.spot_size.isEnabled():
+                raise AssertionError('particle 세부 설정: diameter not editable')
+            pp.spot_size.setValue(0.6)
+            if not pp.size_reset.isVisibleTo(pp):
+                raise AssertionError('particle diameter set by hand: no reset glyph')
+            pp.size_reset.click()
+            pp.set_details_open(False)
+            pp.method_combo.setCurrentIndex(0)
+            rpn = win.roi_panel
+            rpn.mode_combo.setCurrentIndex(1)
+            if not rpn.manual_mode():
+                raise AssertionError('ROI 검출 방식 pop-up does not pick the manual page')
+            rpn.mode_combo.setCurrentIndex(0)
+            # 검출 자동화 (v0.58): one switch; detail rows behind 세부 설정 (all
+            # editable there; an edited value is the user's own, the rest stay
+            # automatic); off shows every row, no per-value 자동 switch anywhere
+            win.show_tab('roi_tab')
+            app.processEvents()
+            shown = lambda w: w.isVisibleTo(rpn)  # noqa: E731
+            if not rpn.detect_auto.isChecked() or shown(rpn.smooth) or shown(rpn.thr_view) \
+                    or shown(rpn.fit_size) or shown(rpn.min_cell) or not shown(rpn.sat) \
+                    or not shown(rpn.edge_combo) or not shown(rpn.details_btn):
+                raise AssertionError('검출 자동화 on: wrong rows shown')
+            if not rpn.fit_size.isChecked() or rpn.edge_combo.currentData() != 'exclude':
+                raise AssertionError('검출 자동화 initial values (split/merge on, frame cells excluded)')
+            if any(b.isVisibleTo(rpn) for b in rpn._autos()):
+                raise AssertionError('a per-value 자동 switch is shown')
+            rpn.set_details_open(True)
+            if not shown(rpn.smooth) or not rpn.smooth.isEnabled() or not rpn.min_cell.isEnabled():
+                raise AssertionError('세부 설정: detail values hidden or locked')
+            rpn.window().activateWindow()
+            QApplication.processEvents()
+            rpn.smooth.setFocus()
+            rpn.smooth.setValue(1.3)
+            if rpn.val_auto[rpn.smooth].isChecked() or not rpn.val_auto[rpn.neck_max].isChecked() \
+                    or rpn.params().smooth_um != 1.3:
+                raise AssertionError('세부 설정: edited value not the user\'s own')
+            lab = rpn.mode_tabs.widget(0).layout().labelForField(rpn.smooth.parentWidget())
+            if lab is None or '수정됨' not in lab.text():
+                raise AssertionError('edited value not marked')
+            rpn.detect_auto.click()  # off: every value shown, the user's own
+            if rpn.detect_auto.isChecked() or not shown(rpn.smooth) or not shown(rpn.min_cell) \
+                    or shown(rpn.details_btn) or any(b.isChecked() for b in rpn._autos()):
+                raise AssertionError('검출 자동화 off: not every value shown / manual')
+            rpn.detect_auto.click()  # on again: every value automatic
+            if not all(b.isChecked() for b in rpn._autos()) or abs(rpn.smooth.value() - 0.8) > 1e-9 \
+                    or shown(rpn.smooth):
+                raise AssertionError('검출 자동화 on again: values not automatic / rows shown')
+            rpn.setFocus()
+            win.right_tabs.setCurrentWidget(win.marker_tab)
+            app.processEvents()
+            lines = mp.sb.findChild(theme.RowLines)
+            if lines is None or len(lines.lines()) < 5:
+                raise AssertionError('no hairlines between settings rows')
+            qss = hig_style.stylesheet('light')
+            if 'select_cap' not in qss:
+                raise AssertionError('select cap missing from the style sheet')
             for key, (page, title) in win.tab_pages.items():
                 n = sum(1 for b in page.findChildren(QPushButton) if b.property('hig_prominent'))
                 if n > 2:
@@ -239,23 +472,44 @@ def run(out_dir) -> int:
             # canvas edge, the region margin inside each, no page painting its
             # own sheet over the region
             split = win.main_split
-            if [split.widget(i) for i in range(3)] != [win.sidebar, win.canvas.parentWidget(),
+            if [split.widget(i) for i in range(3)] != [win.sidebar, win.view_stack.parentWidget(),
                                                         win.inspector]:
                 raise AssertionError('regions are not sidebar | canvas | inspector')
+            # v0.58: the sidebar is the window's layer, canvas and inspector
+            # float on it as rounded boxes (inspector brightest, canvas a shade
+            # darker), no shade between sidebar and canvas
             for sch in ('light', 'dark'):
                 for gl in (False, True):
-                    cv = theme.region_color('canvas', sch, gl)
-                    for r in ('sidebar', 'inspector'):
-                        rc = theme.region_color(r, sch, gl)
-                        if rc.rgba() == cv.rgba() or rc.lightnessF() * rc.alphaF() \
-                                < cv.lightnessF() * cv.alphaF():
-                            raise AssertionError(f'{r} not raised over the canvas ({sch}, glass {gl})')
+                    lv = [theme.region_color(r, sch, gl) for r in ('sidebar', 'canvas', 'inspector')]
+                    lv = [c.lightnessF() * c.alphaF() for c in lv]
+                    # 2026-11-10 owner choice: the inspector in the pages' light grey (may equal the canvas)
+                    if not lv[0] < lv[1] <= lv[2]:
+                        raise AssertionError(f'region layers out of order ({sch}, glass {gl}): {lv}')
+                    if theme.region_shade(sch, gl):
+                        raise AssertionError('sidebar shade on the canvas')
+            # v0.58.1: with glass the sidebar adds no tint (same material as the
+            # title bar) and the canvas view follows the glass once it is on
+            if theme.region_color('sidebar', 'light', True).alpha() != 0:
+                raise AssertionError('sidebar tints the glass')
+            _g = theme._glass_on
+            try:
+                theme._glass_on = lambda: True
+                theme.refresh_regions()
+                if win.canvas.backgroundBrush().color().alpha() != 0:
+                    raise AssertionError('canvas view keeps an opaque colour over the glass')
+            finally:
+                theme._glass_on = _g
+                theme.refresh_regions()
             if 'separator' in sheet.split('/* ---- inset group')[0]:
                 raise AssertionError('a line between the regions')
-            if not isinstance(win.region_shade, hig_widgets.RegionShade) \
-                    or win.region_shade.width() != theme.SHADE_W:
-                raise AssertionError('no sidebar shade on the canvas')
-            for lay in (win.sidebar.layout(), win.canvas.parentWidget().layout()):
+            for name in ('hig_content', 'hig_inspector'):
+                block = sheet.split(f'QWidget#{name} {{')[1].split('}')[0]
+                if f'border-radius: {theme.BOX_RADIUS}px' not in block:
+                    raise AssertionError(f'{name} is not a rounded box')
+            m = split.contentsMargins()
+            if (m.left(), m.top(), m.right(), m.bottom()) != (0,) + (theme.BOX_GAP,) * 3:
+                raise AssertionError('boxes do not float off the window edge')
+            for lay in (win.sidebar.layout(), win.view_stack.parentWidget().layout()):
                 m = lay.contentsMargins()
                 if m.left() != theme.REGION_MARGIN or m.top() != theme.REGION_MARGIN:
                     raise AssertionError('region padding')
@@ -582,7 +836,7 @@ def run(out_dir) -> int:
             spots += [(cx - 30, cy, 400), (cx - 30, cy + 4, 400), (cx + 30, cy, 60)]
         for x, y, a in spots:
             img += a * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 1.5 ** 2))
-        sa = ParticleSettings('GFP', 1, 'cyto', 'auto', min_px=3, k=4.0)
+        sa = ParticleSettings('GFP', 1, 'cyto', 'spot', min_px=3, k=4.0)
         pa = detect_particles(cells, img, sa, 16, item.pixel_um)
         ca = pa.counts(cells)
         if any(ca.get(l) != 3 for l in cells.ids()):
@@ -897,31 +1151,67 @@ def run(out_dir) -> int:
             raise AssertionError('right-drag left a wrong plane')
         win.z_slider.setValue(4)
         win._z_changed()
-        win.show_tab('stack_tab')
+        # v0.73 canvas view icons: [라인 프로파일 · 단면 · 3D 투영], one at a time
+        if 'stack_tab' in win.tab_pages or 'profile_tab' in win.tab_pages:
+            raise AssertionError('스택 / 라인 프로파일 tabs still there')
+        if win.view_btns['3d'].parentWidget() is not win.view_btns['line'].parentWidget():
+            raise AssertionError('view icons not on one capsule')
+        win.view_btns['3d'].setChecked(True)
         app.processEvents()
-        win.stack_panel.mode_3d.setChecked(True)
-        win.stack_panel.angle_spin.setValue(45)
-        win.update_preview()
+        pane = win.view3d_pane
+        if win.view_mode != '3d' or win.view_stack.currentWidget() is not pane or not win._stack_on():
+            raise AssertionError('3D icon did not switch the canvas to the 3D view')
+        pane.wait(120)
+        cache = pane.cache(win.current)
+        if cache.done != win.current.nt or any(cache.get(t) is None for t in range(win.current.nt)):
+            raise AssertionError(f'3D: not every timepoint prepared ({cache.done}/{win.current.nt})')
+        if cache.frame_shape() is None or cache.frame_shape()[1] < 2:
+            raise AssertionError('3D volume without depth')
+        chip0 = pane.right.text()
+        pane.view.ball.drag(40, 25)
+        pane.view.turned.emit()
+        img3d = pane.view.render_now()
+        if img3d is None or img3d.max() <= 0 or pane.right.text() == chip0:
+            raise AssertionError('3D: render / angle chip')
+        if '완료' not in pane.status.text() and '준비 완료' not in pane.status.text():
+            raise AssertionError(f'3D chip: {pane.status.text()}')
+        win.view_btns['sect'].setChecked(True)  # exclusive: 3D goes off
         app.processEvents()
-        if win.current.z != 3 or win.stack_views[id(win.current)].result is None:
-            raise AssertionError('Z slider / stack tab did not update')
-        # 3D view: right-drag turns (up-down switches to the X axis from 0°)
-        if not win.canvas.view3d:
-            raise AssertionError('3D view not draggable')
-        win.canvas.rotateStarted.emit()
-        win.canvas.rotateDragged.emit('X', 40.0)
-        sp = win.stack_panel
-        if sp.axis.currentData() != 'X' or sp.angle_spin.value() != 20:
-            raise AssertionError(f'3D drag: {sp.axis.currentData()} {sp.angle_spin.value()}')
-        win.canvas.rotateDragged.emit('X', 100.0)
-        if sp.angle_spin.value() != 50:
-            raise AssertionError('3D drag did not follow the mouse')
-        win.right_tabs.setCurrentIndex(0)
+        sv = win.section_pane.view
+        if win.view_btns['3d'].isChecked() or win.view_mode != 'sect' or sv.stack is None:
+            raise AssertionError('section icon: not exclusive / no stack')
+        sv.set_point(7, 9)
+        xy, xz, yz = sv.planes()
+        st0 = np.asarray(win.current.image.data)
+        if not (np.array_equal(xz, st0[:, :, 9, :]) and np.array_equal(yz[:, :, 0], st0[:, 0, :, 7])):
+            raise AssertionError('sections are not the cuts at the clicked point')
+        sv.zPicked.emit(1)
         app.processEvents()
+        win._z_changed()
+        if win.current.z != 1 or sv.z() != 1:
+            raise AssertionError(f'clicking a section did not move Z ({win.current.z})')
+        # MIP check box: the XY panel = max over Z, the sections stay the cuts (v0.74)
+        win.section_pane.mip_check.setChecked(True)
+        app.processEvents()
+        xy_m, xz_m, _yz_m = sv.planes()
+        if not np.array_equal(xy_m, st0.max(axis=1)) or not np.array_equal(xz_m, st0[:, :, 9, :]):
+            raise AssertionError('section MIP: XY not the MIP or the section changed')
+        win.section_pane.mip_check.setChecked(False)
+        # a scale bar per panel, sized to the panel
+        g = sv.geometry_rects()
+        per = (sv.pixel_um() or 0) / g[3]
+        bars = [sv.bar_length(r, per, 30) for r in g[:3]] if per else []
+        if not bars or any(b is None or b[1] > r.width() / 3 + 1e-6 for b, r in zip(bars, g[:3])):
+            raise AssertionError(f'section scale bars: {bars}')
+        sv.grab()
+        win.view_btns['sect'].setChecked(False)  # pressing it again: back to XY
+        app.processEvents()
+        if win.view_mode or win.view_stack.currentWidget() is not win.canvas:
+            raise AssertionError('view icon off did not return to XY')
         if win.current.image.volume_loaded:
-            raise AssertionError('volume kept after leaving the stack tab')
-        if win.canvas.view3d:
-            raise AssertionError('3D drag mode left on outside the stack tab')
+            raise AssertionError('volume kept after leaving the section / 3D view')
+        win.z_slider.setValue(4)
+        win._z_changed()
         # crop regions: drag one to move it (kept inside the image, same size)
         h, w = win.current.image.shape[-2:]
         win._crop_drawn(2, 2, 12, 10)
@@ -931,6 +1221,40 @@ def run(out_dir) -> int:
         win.canvas.cropMoved.emit(0, 10 * w, -10 * h)
         if win.current.crops[0] != (w - 10, 0, w, 8):
             raise AssertionError(f'crop move not clamped: {win.current.crops[0]}')
+        # v0.58: no Crop tab; the Crop icon on the canvas shows / draws the
+        # regions and stays on; each region is a row under its image
+        if 'crop_tab' in win.tab_pages:
+            raise AssertionError('Crop tab still there')
+        if win.crop_btn.parentWidget() is not win.zoom_btn.parentWidget():
+            raise AssertionError('Crop icon is not on the canvas toolbar')
+        from .image_tree import CROP
+        row = win.items.index(win.current)
+        leaf = win.file_list.item(row)
+        kids = [leaf.child(i) for i in range(leaf.childCount())]
+        if len(kids) != len(win.current.crops) or any(c.data(0, CROP) != k for k, c in enumerate(kids)):
+            raise AssertionError('crop rows under the image')
+        win.crop_btn.setChecked(False)
+        win.update_preview()
+        if win.canvas._crops:
+            raise AssertionError('crop regions drawn while the Crop icon is off')
+        win.crop_btn.setChecked(True)
+        win.update_preview()
+        if win.canvas._crops != win.current.crops or not win.canvas.crop_mode:
+            raise AssertionError('Crop icon on: regions not shown / not drawing')
+        win._crop_drawn(20, 20, 30, 30)
+        if not win.crop_btn.isChecked() or leaf.childCount() != len(win.current.crops):
+            raise AssertionError('drawing a crop switched the icon off / no row')
+        win.file_list.setCurrentItem(leaf.child(0))
+        if win._selected_crop() != 0 or win.file_list.currentRow() != row:
+            raise AssertionError('crop row did not select the crop')
+        m = win.list_menu(leaf.child(0))
+        if not any('Crop 삭제' in a.text() for a in m.actions()):
+            raise AssertionError('crop row context menu')
+        win.delete_crop()
+        if leaf.childCount() != len(win.current.crops):
+            raise AssertionError('crop row not removed')
+        win.crop_btn.setChecked(False)
+        win.file_list.setCurrentRow(row)
         win.clear_crops()
         # rectangle zoom
         from PySide6.QtCore import QPoint, Qt
@@ -949,8 +1273,8 @@ def run(out_dir) -> int:
         win.canvas.fit()
         win.line_btn.setChecked(True)
         app.processEvents()
-        if not win.tab_current('profile_tab') or not win.canvas.line_mode:
-            raise AssertionError('line profile mode did not open its tab')
+        if win.view_mode != 'line' or not win.canvas.line_mode:
+            raise AssertionError('line profile icon did not turn line drawing on')
         win.canvas.lineDrawn.emit(5.0, 5.0, 50.0, 40.0)
         win.profile_panel.width.setValue(3)
         win.profile_panel.refresh()
@@ -959,6 +1283,39 @@ def run(out_dir) -> int:
             raise AssertionError('no profile after drawing a line')
         if not win.canvas._line_items:
             raise AssertionError('profile line not drawn on the canvas')
+        win.live_box.refresh()
+        if win.live_box.plots.currentWidget() is not win.profile_panel.plot \
+                or not win.profile_strip.isVisibleTo(win.live_box):
+            raise AssertionError('line profile plot / 내보내기 not under the canvas')
+        # legend beside the plot instead of the number tiles (v0.74), none inside
+        lb = win.live_box
+        if not lb.legend.isVisibleTo(lb) or lb.grid_w.isVisibleTo(lb) \
+                or len(lb.legend.entries) == 0 or win.profile_panel.ax.get_legend() is not None:
+            raise AssertionError('line profile legend not beside the plot')
+        # 자 (ruler): a temporary line with 1 µm ticks, gone when the icon is off
+        from . import ruler
+        win.view_btns['ruler'].setChecked(True)
+        app.processEvents()
+        if win.view_mode != 'ruler' or not win.canvas.ruler_mode or win.line_btn.isChecked():
+            raise AssertionError('ruler icon')
+        if not win.view_mode_actions['ruler'].isChecked() or win.view_mode_actions['line'].isChecked():
+            raise AssertionError('View › 자 not in step with the icon')
+        win.canvas.show_ruler((2.0, 3.0, 40.0, 3.0))
+        um = win.current.pixel_um
+        tk = ruler.ticks(win.canvas.ruler_line(), um)
+        if not um or len(tk) != int(38 * um) + 1 or not ruler.label(win.canvas.ruler_line(), um).endswith('µm'):
+            raise AssertionError(f'ruler ticks / label: {len(tk)}')
+        win.canvas.grab()
+        win.view_btns['ruler'].setChecked(False)
+        app.processEvents()
+        if win.canvas.ruler_line() is not None or win.view_mode:
+            raise AssertionError('ruler kept after the icon went off')
+        win.view_mode_actions['sect'].setChecked(True)  # the View command turns the icon on
+        app.processEvents()
+        if win.view_mode != 'sect' or not win.view_btns['sect'].isChecked():
+            raise AssertionError('View › 단면 보기')
+        win.view_mode_actions['sect'].setChecked(False)
+        app.processEvents()
         win.coloc_panel.whole.setChecked(True)
         win.coloc_panel.nrand.setValue(3)
         win.coloc_panel._run([win.current])
@@ -1004,11 +1361,11 @@ def run(out_dir) -> int:
         if win.current.t != t_before:
             raise AssertionError('wheel back')
         # feature-menu tabs: open next to LUT / 이미지 정보 in menu order, close again
-        win.hide_tab('profile_tab')
-        win.tool_actions['crop_tab'].setChecked(True)
+        win.set_view_mode('')
+        win.tool_actions['roi_tab'].setChecked(True)
         win.tool_actions['coloc_tab'].setChecked(True)
         tabs = [win.right_tabs.tabText(i) for i in range(win.right_tabs.count())]
-        if tabs[:4] != ['LUT', '마커', '이미지 정보', 'Crop'] or 'Coloc 2' not in tabs \
+        if tabs[:4] != ['LUT', '마커', '이미지 정보', '세포질 ROI'] or 'Coloc 2' not in tabs \
                 or '라인 프로파일' in tabs or not win.tab_current('coloc_tab'):
             raise AssertionError(f'menu tabs: {tabs}')
         win.tool_actions['coloc_tab'].setChecked(False)
@@ -1017,11 +1374,15 @@ def run(out_dir) -> int:
         # Tool next to 파일 holds one submenu per feature; the markers sit fixed in the LUT tab
         menus = [a.text() for a in win.menuBar().actions()]
         tools = [a.text() for a in win.tool_menu.actions() if a.menu()]
-        want = ['LUT', '마커', 'Crop', '세포질 ROI', '입자 ROI', '강도 측정', 'Coloc 2',
-                '라인 프로파일', 'FRAP 측정', '스택', '이미지 정보', 'Figure']
-        if menus != ['파일', 'Tool', 'View'] or tools != want or 'marker_tab' in win.tab_pages:
-            raise AssertionError(f'menus: {menus} / Tool: {tools}')
-        frap_items = [a.text() for a in next(a.menu() for a in win.tool_menu.actions()
+        groups = {a.text(): [b.text() for b in a.menu().actions() if b.menu()]
+                  for a in win.tool_menu.actions() if a.menu()}
+        want = {'검출': ['세포질 ROI', '입자 ROI', 'mitoROI'], '추적': ['입자 추적', '세포질 강도 추적'],
+                '측정': ['등거리 띠', 'Coloc 2', 'FRAP 측정', '미토 형태 (MiNA)']}
+        if menus != ['파일', 'Tool', 'View', '그래프', 'Figure'] or tools != list(want) \
+                or groups != want or 'marker_tab' in win.tab_pages:
+            raise AssertionError(f'menus: {menus} / Tool: {groups}')
+        measure_menu = next(a.menu() for a in win.tool_menu.actions() if a.text() == '측정')
+        frap_items = [a.text() for a in next(a.menu() for a in measure_menu.actions()
                                              if a.text() == 'FRAP 측정').actions()]
         if 'FRAP ROI 불러오기…' not in frap_items or 'FRAP 측정 탭 열기' not in frap_items:
             raise AssertionError(f'Tool › FRAP 측정: {frap_items}')
@@ -1032,12 +1393,19 @@ def run(out_dir) -> int:
         win.hide_tab('frap_tab')
         if win.view_actions['frap_tab'].isChecked() or win.tool_actions['frap_tab'].isChecked():
             raise AssertionError('View item still ticked after closing the tab')
-        win.tool_actions['stack_tab'].setChecked(True)
-        if not win.view_actions['stack_tab'].isChecked():
+        win.tool_actions['mito_tab'].setChecked(True)
+        if not win.view_actions['mito_tab'].isChecked():
             raise AssertionError('View item not ticked by Tool')
-        win.view_actions['stack_tab'].setChecked(False)
-        if win.tab_open('stack_tab') or list(win.view_actions) != list(win.tab_pages):
-            raise AssertionError('View did not close the 스택 tab')
+        win.view_actions['mito_tab'].setChecked(False)
+        shown = [k for k in win.tab_pages if k not in win.HIDDEN_TABS]
+        if win.tab_open('mito_tab') or set(win.view_actions) != set(shown):
+            raise AssertionError('View did not close the mitoROI tab')
+        # View in the Tool menu's groups (v0.74)
+        vgroups = [a.text() for a in win.view_menu.actions() if a.menu() is not None]
+        if vgroups != ['검출', '추적', '측정'] \
+                or win.view_actions['track_tab'] not in win.view_groups['추적'].actions() \
+                or win.view_actions['frap_tab'] not in win.view_groups['측정'].actions():
+            raise AssertionError(f'View groups: {vgroups}')
         # 마커 is its own fixed tab; the LUT tab scrolls as one page (no inner scroll)
         from PySide6.QtWidgets import QScrollArea
         lut_page = win.right_tabs.widget(0)
@@ -1046,18 +1414,18 @@ def run(out_dir) -> int:
                 or lut_page.isAncestorOf(win.markers) \
                 or lut_page.widget().findChildren(QScrollArea):
             raise AssertionError('마커 tab / LUT tab scroll')
-        lay = lut_page.widget().layout()
-        if lay.itemAt(0).widget() is None or not lay.itemAt(0).widget().isAncestorOf(
+        # v0.75: 일괄 적용 is fixed at the bottom of the inspector (outside the page)
+        if lut_page.widget().isAncestorOf(win.all_luts_btn) or not win.lut_footer.isAncestorOf(
                 win.all_luts_btn):
-            raise AssertionError('batch LUT action is not at the top of the LUT tab')
+            raise AssertionError('batch LUT action is not fixed at the inspector bottom')
         # a chip's × closes its feature tab (same as the View item)
-        win.show_tab('crop_tab', focus=False)
-        chip = next(c for c in win.right_tabs._chips() if c.text() == 'Crop')
+        win.show_tab('roi_tab', focus=False)
+        chip = next(c for c in win.right_tabs._chips() if c.text() == '세포질 ROI')
         chip.closeClicked.emit()
         app.processEvents()
-        if win.tab_open('crop_tab') or win.view_actions['crop_tab'].isChecked():
-            raise AssertionError('chip × did not close the Crop tab')
-        win.show_tab('crop_tab', focus=False)  # later checks expect it open
+        if win.tab_open('roi_tab') or win.view_actions['roi_tab'].isChecked():
+            raise AssertionError('chip × did not close the 세포질 ROI tab')
+        win.show_tab('roi_tab', focus=False)  # later checks expect it open
         # marker settings: save, change, load back (also through 불러오기)
         import json as _json
         win.markers.sb_len.setValue(7.5)
@@ -1123,7 +1491,7 @@ def run(out_dir) -> int:
                 or win.roi_panel.measure.channels_off:
             raise AssertionError('project measured channels')
         win.particle_panel.measure.set_channels_off(())
-        if not win.tab_open('crop_tab') or win.tab_open('coloc_tab'):
+        if not win.tab_open('roi_tab') or win.tab_open('coloc_tab'):
             raise AssertionError(f'project tabs {win.open_tabs()}')
         if len(win.worklog.entries) < n_log or not any(
                 e['action'] == 'selftest step' for e in win.worklog.entries):
@@ -1264,6 +1632,55 @@ def run(out_dir) -> int:
         fw.level_target.setCurrentIndex(0)
         if cell.levels or cell.level_from or ins.levels:
             raise AssertionError('figure levels not back to 자동')
+        # drag and drop: images from the main list / files onto cells, cells moved
+        from PySide6.QtCore import QByteArray, QMimeData, QUrl
+        from .figure_window import CELL_MIME
+        from .image_tree import ROWS_MIME
+        kept = fw.spec
+        fw.spec = FigureSpec()
+        fw.spec.add_col()
+        fw.spec.add_row()
+        fw.rebuild_table()
+        leaves = [win.file_list._leaves[k] for k in range(min(2, len(win.items)))]
+        md = win.file_list.mimeData(leaves)
+        if bytes(md.data(ROWS_MIME)).decode() != ','.join(str(k) for k in range(len(leaves))):
+            raise AssertionError('image list drag data')
+        fw.drop_on(md, 0, 1)  # fills (0, 1) then wraps to (1, 0)
+        a = fw.spec.cells[0][1]
+        if a.item is not win.items[0] or (len(leaves) > 1 and
+                                          fw.spec.cells[1][0].item is not win.items[1]):
+            raise AssertionError('images dropped from the list not placed in order')
+        mc = QMimeData()
+        mc.setData(CELL_MIME, QByteArray(b'0,1'))
+        fw.move_whole.setChecked(False)  # only the cell moves
+        fw.drop_on(mc, 1, 1)
+        if fw.spec.cells[1][1] is not a or fw.spec.cells[0][1].item is not None:
+            raise AssertionError('cell drag did not move only that cell')
+        fw._move('row', -1)  # ▲ with the box off: just this cell
+        if fw.spec.cells[0][1] is not a or fw.spec.cells[1][1].item is not None:
+            raise AssertionError('▲ with 행/열 전체 off moved more than the cell')
+        fw.move_whole.setChecked(True)
+        row0 = list(fw.spec.cells[0])
+        fw.table.setCurrentCell(0, 1)
+        fw._move('row', 1)  # the whole row (all channels) moves
+        if fw.spec.cells[1] != row0:
+            raise AssertionError('▼ with 행/열 전체 on did not move the row')
+        mc.setData(CELL_MIME, QByteArray(b'1,1'))
+        fw.drop_on(mc, 0, 0, copy=True)
+        if fw.spec.cells[0][0].item is not a.item or fw.spec.cells[1][1] is not a:
+            raise AssertionError('Option-drag did not copy the cell')
+        from PIL import Image as PILImage
+        png = out / 'selftest_drop.png'
+        PILImage.fromarray(np.full((12, 16, 3), 200, np.uint8)).save(png)
+        mf = QMimeData()
+        mf.setUrls([QUrl.fromLocalFile(str(png))])
+        if not fw.can_drop(mf):
+            raise AssertionError('figure window refuses a dropped PNG')
+        fw.drop_on(mf, 0, 1)
+        if fw.spec.cells[0][1].rgb is None or fw.spec.cells[0][1].name != png.name:
+            raise AssertionError('dropped PNG not placed in the cell')
+        fw.spec = kept
+        fw.rebuild_table()
         fw.close()
         # every ROI tab measures and follows ROI edits; particles from their own tab
         from .cellroi import segment_cells
@@ -1308,7 +1725,7 @@ def run(out_dir) -> int:
         if not info or not info[0].startswith(f'cell{l1:03d}') or 'µm²' not in info[0]:
             raise AssertionError(f'ROI hover label: {info}')
         rp.show_auto_values(own)
-        if not rp.sat_auto.isChecked() or rp.sat.value() <= 0 or rp.sat.isEnabled():
+        if not rp.sat_auto.isChecked() or rp.sat.value() <= 0 or not rp.sat.isEnabled():
             raise AssertionError('automatic saturation not shown in its field')
         auto_thr = rp._auto_thresholds(own)['cell']
         if abs(rp.thr['cell']['spin'].value() - auto_thr) > 0.01:
@@ -1339,13 +1756,15 @@ def run(out_dir) -> int:
             raise AssertionError('live preview not cleared when switched off')
         rp.size_auto.setChecked(True)
         rp.nuc_size_auto.setChecked(True)
-        if rp.min_cell.isEnabled() or not 0 < rp.min_cell.value() <= rp.max_cell.value():
+        if not 0 < rp.min_cell.value() <= rp.max_cell.value():
             raise AssertionError(f'size range estimate {rp.min_cell.value()}–{rp.max_cell.value()}')
         # 자동: each image gets its own range, shown in the fields
         from PySide6.QtWidgets import QMessageBox as _MB
         from . import theme as _theme
-        _q, _cd = _MB.question, _theme.confirm_destructive
+        from . import ui as _ui
+        _q, _cd, _uq = _MB.question, _theme.confirm_destructive, _ui.question
         _MB.question = staticmethod(lambda *a, **k: _MB.StandardButton.Yes)
+        _ui.question = lambda *a, **k: _MB.question(*a, **k)  # the app asks through ui
         _theme.confirm_destructive = lambda *a, **k: True
         kept = [(it, it.cells, it.roi_roles) for it in win.items]
         try:
@@ -1373,6 +1792,7 @@ def run(out_dir) -> int:
                 raise AssertionError('same range for all images not applied')
         finally:
             _MB.question = _q
+            _ui.question = _uq
             _theme.confirm_destructive = _cd
             rp.__dict__.pop('_jobs', None)
             for it, cells, roles in kept:
@@ -1469,7 +1889,7 @@ def run(out_dir) -> int:
             raise AssertionError('logic regions not drawn')
         win.roi_panel.select(own.cells.ids()[0])
         win.roi_panel.delete_selected()
-        ip.measure.refresh()
+        ip.measure.current_rows()
         if len(ip.measure.rows) != 2 * len(own.cells):
             raise AssertionError('intensity did not follow the deleted cell')
         for box in win._measure_boxes():
@@ -1478,8 +1898,17 @@ def run(out_dir) -> int:
                 raise AssertionError(f'{box.suffix}: all-image measurement skipped the image')
             box.save_item(own, out / 'intensity_gui', res[id(own)])
         # distance bands from the nucleus: n bands per cell, particles per band, graph
-        bm = ip.bands_measure
-        ip.band_n.setValue(5)
+        # (own 등거리 띠 tab since v0.60, opened from Tool › 등거리 띠; no longer in 세포질 ROI)
+        if win.roi_panel.findChildren(type(win.bands_panel)) or hasattr(win.roi_panel, 'bands'):
+            raise AssertionError('distance bands still in the 세포질 ROI tab')
+        win.show_tab('bands_tab')
+        app.processEvents()
+        if not win.tab_current('bands_tab') or '등거리 띠' not in {
+                a.title() for a in win.tool_menu.findChildren(__import__("PySide6.QtWidgets", fromlist=["QMenu"]).QMenu)}:
+            raise AssertionError('no 등거리 띠 tab / Tool menu')
+        bp = win.bands_panel
+        bm = bp.bands_measure
+        bp.band_n.setValue(5)
         bm.refresh(force=True)
         cells_nuc = [l for l in own.cells.ids() if (own.cells.nuclei == l).any()]
         bands = {r['band'] for r in bm.rows}
@@ -1490,18 +1919,32 @@ def run(out_dir) -> int:
         cyto = sum(((own.cells.labels == l) & (own.cells.nuclei != l)).sum() for l in cells_nuc)
         if area != cyto:
             raise AssertionError(f'bands cover {area} px of {cyto} cytosol px')
-        if ip.graph_x.currentText() != 'distance_rel' or not ip.graph_y.currentText().endswith('_Mean') \
-                or not ip.ax.lines:
-            raise AssertionError(f'band graph {ip.graph_x.currentText()} / {ip.graph_y.currentText()}')
-        ip.graph_y.setCurrentIndex(ip.graph_y.findText('n_particles'))
-        if ip.graph_y.currentText() != 'n_particles' or not ip.ax.lines:
+        if bp.graph_x.currentText() != 'distance_rel' or not bp.graph_y.currentText().endswith('_Mean') \
+                or not bp.ax.lines:
+            raise AssertionError(f'band graph {bp.graph_x.currentText()} / {bp.graph_y.currentText()}')
+        bp.graph_y.setCurrentIndex(bp.graph_y.findText('n_particles'))
+        if bp.graph_y.currentText() != 'n_particles' or not bp.ax.lines:
             raise AssertionError('graph axis not switched to a particle value')
-        ip.show_bands.setChecked(True)
-        ip.draw_regions()
+        if hasattr(ip, 'bands_measure') or 'bands' in {a.text() for a in win.tool_menu.actions()}:
+            raise AssertionError('distance bands still in the 강도 측정 tab')
+        bp.show_bands.setChecked(True)
+        bp.draw_regions()
         if win.canvas._logic_item is None:
-            raise AssertionError('bands not drawn on the image')
-        ip.show_bands.setChecked(False)
-        ip.fig.savefig(out / 'intensity_gui' / 'bands.png')
+            raise AssertionError('bands not drawn on the image in the 등거리 띠 tab')
+        win.show_tab('roi_tab')
+        app.processEvents()
+        bp.draw_regions()
+        if win.canvas._logic_item is not None:
+            raise AssertionError('bands still drawn in the 세포질 ROI tab')
+        win.show_tab('bands_tab')
+        app.processEvents()
+        bp.show_bands.setChecked(False)
+        bp.draw_regions()
+        if win.canvas._logic_item is not None:
+            raise AssertionError('bands still drawn after switching them off')
+        win.show_tab('intensity_tab')
+        app.processEvents()
+        bp.fig.savefig(out / 'intensity_gui' / 'bands.png')
         # bands and the measurement table in the graph editor: a line per cell + mean ± SD
         gw = win.open_graph('bands')
         if gw is None or gw.spec.series[0].split != 'cell' or gw.spec.series[-1].agg != 'mean':
@@ -1511,7 +1954,7 @@ def run(out_dir) -> int:
         if gw is None or gw.spec.chart != 'bar' or not gw.spec.series[0].y:
             raise AssertionError('measurement graph in the graph editor')
         gw.close()
-        ip.band_n.setValue(10)
+        bp.band_n.setValue(10)
         from .lut import item_stem
         stem = item_stem(own)
         for name in ('cell_intensity.csv', 'particle_intensity.csv', 'intensity.csv', 'bands.csv',
@@ -1542,9 +1985,10 @@ def run(out_dir) -> int:
         if len(mean) != 1 or mean[0]['group'] != 'treated' or mean[0]['n'] != len(vals) \
                 or abs(mean[0]['mean'] - np.mean(vals)) > 1e-6 or mean[0]['max'] != max(vals):
             raise AssertionError(f'group summary: {mean}')
-        pm.view.setCurrentIndex(pm.view.findData('sum_group'))
-        if pm.table.rowCount() != len(summ):
-            raise AssertionError('summary not shown')
+        pm._fill_table()
+        tabs = {n: r for n, _u, r in pm.data_tables()}
+        if len(tabs.get('입자 ROI · 그룹 요약', [])) != len(summ) or pm._data_lay.count() != 3:
+            raise AssertionError(f'summary not in the 데이터 card: {list(tabs)}')
         files = pm.write_summaries(out / 'intensity_gui', pm.batch_rows)
         if len(files) != 2:
             raise AssertionError(f'summary files {files}')
@@ -1557,6 +2001,10 @@ def run(out_dir) -> int:
         pm.view.setCurrentIndex(0)
         # particles over the whole image of an image without cell ROIs
         bare = _synthetic_item()
+        gy, gx = np.mgrid[0:256, 0:256]
+        for cy, cx in ((60, 60), (80, 190), (170, 110), (190, 130)):  # a few particles in the GFP cells
+            bare.image.data[1, 0] += (300 * np.exp(-((gy - cy) ** 2 + (gx - cx) ** 2) / 4.5)).astype(np.uint16)
+        bare._planes = None  # the spots added after the planes were cached
         win._add_item(bare)
         win.file_list.setCurrentRow(len(win.items) - 1)
         win.show_tab('particle_tab')
@@ -1568,7 +2016,7 @@ def run(out_dir) -> int:
         pp.refresh()
         pp.measure.refresh(force=True)
         if bare.particles is None or not bare.particles.mask.any():
-            raise AssertionError('no particles over the whole image')
+            raise AssertionError(f'no particles over the whole image {pp.settings()} {bare.particles and bare.particles.info}')
         if len(pp.measure.rows) != 2 or pp.measure.rows[0]['roi'] != 'image':
             raise AssertionError(f'whole-image particle rows: {pp.measure.rows}')
         res = pp.measure.measure_items(win.items)
@@ -1712,6 +2160,40 @@ def run(out_dir) -> int:
             raise AssertionError(f'FRAP fit: {s1}')
         if len(win.canvas._frap) != 3:
             raise AssertionError('FRAP ROIs not drawn on the image')
+        # legend in its own column beside the live plot, long names never squeeze the axes (v0.77)
+        lb = win.live_box
+        c.label = 'a very long FRAP image name, pH 7.5, 150 mM NaCl, 5 % PEG_0001_LSM ' * 2
+        fp._replot()
+        lb.refresh()
+        app.processEvents()
+        if not lb.legend.isVisibleTo(lb) or not lb.legend.entries or fp.ax.get_legend() is not None:
+            raise AssertionError('FRAP legend not beside the live plot')
+        lb.set_plot_height(300)
+        lb.set_legend_width(120)
+        app.processEvents()
+        # the legend gets 120 or what is left beside the plot's minimum width
+        want = min(120, sum(lb.split.sizes()) - lb.plots.minimumWidth())
+        if lb.plots.height() != 300 or abs(lb.split.sizes()[0] - want) > 2:
+            raise AssertionError(f'live plot not resized: {lb.split.height()} {lb.split.sizes()}')
+        lb.set_plot_height(150)
+        if True:  # saved figure: legend wraps, axes keep their width
+            from matplotlib.figure import Figure as _Fig
+            from matplotlib.backends.backend_agg import FigureCanvasAgg as _Agg
+            f = _Fig(figsize=(4, 3.4), dpi=100, layout='constrained')
+            _Agg(f)
+            ax = f.add_subplot(111)
+            frap.draw_curve(ax, c, True)
+            f.canvas.draw()
+            if ax.get_position().width < 0.6:
+                raise AssertionError(f'FRAP figure axes squeezed by the legend: {ax.get_position().width:.2f}')
+        c.label = items[0].label
+        # ROI card = settings rows; the file's own bleach region has no 지름 row
+        rf = fp._roi_form
+        if not rf.property('hig_settings') or rf.isRowVisible(fp._bleach_d_row) \
+                or rf.isRowVisible(fp._file_roi) or fp._control_d.isHidden():
+            raise AssertionError('FRAP ROI card rows')
+        if fp._data_form.isRowVisible(fp.drift_mode) != fp.drift.isChecked():
+            raise AssertionError('FRAP drift rows not following the switch')
         # pre-bleach = 1, first post-bleach frame = 0 (the default normalization)
         if c.normalize != 'full' or abs(c.values[5]) > 1e-9 or abs(np.mean(c.values[:5]) - 1) > 1e-9:
             raise AssertionError(f'FRAP 0-1 normalization: {c.normalize}, {c.values[:7]}')
@@ -1882,7 +2364,7 @@ def run(out_dir) -> int:
         if st.errors:
             raise AssertionError(f'batch errors: {st.errors}')
         res = win.batch_win
-        if res is None or res.table.rowCount() != 2:
+        if res is None or res.table.rowCount() != len(win.items) or res.windowTitle() != '측정 현황 · 일괄 분석':
             raise AssertionError('batch results window')
         # fix one image (drop a cell), measure again: the edit is kept
         before = st.results['batch1']['roi_measure']
@@ -1961,6 +2443,19 @@ def run(out_dir) -> int:
             raise AssertionError(f'FRAP graph: {len(pt.rows)} points, {shown} shown, {list(tabs)}')
         if gw.split.sizes()[0] < 2 * gw.split.sizes()[1]:
             raise AssertionError(f'graph / table split {gw.split.sizes()}')
+        # legend above in a band of its own: a long name wraps, the plot keeps its width (v0.77)
+        long = 'a very long FRAP image name, pH 7.5, 150 mM NaCl, 5 % PEG_0001_LSM ' * 2
+        old_label = gw.spec.series[0].label
+        gw.spec.series[0].label = long
+        for loc, space in (('above', 0), ('right', 0), ('right', 40)):
+            gw.spec.legend_loc, gw.spec.legend_space = loc, space
+            gw.render()
+            w = gw.art['ax'].get_position().width
+            lim = 0.6 if loc == 'above' else 1 - (space or G.LEGEND_RIGHT_AUTO) / 100 - 0.2
+            if w < lim:
+                raise AssertionError(f'legend {loc} {space} squeezes the plot: width {w:.2f}')
+        gw.spec.series[0].label, gw.spec.legend_loc, gw.spec.legend_space = old_label, 'above', 0
+        gw.render()
         # every chart type draws
         for chart in G.CHARTS:
             gw.chart.setCurrentIndex(gw.chart.findData(chart))
@@ -1979,7 +2474,7 @@ def run(out_dir) -> int:
         if not np.isfinite(gw.range_edits['x'][3].value()):
             raise AssertionError('automatic tick spacing not shown')
         # series style from the editor widgets
-        gw.series_list.setCurrentRow(0)
+        gw._series_i = 0
         gw.spec.series[0].color = '#ff0000'
         gw.sync()
         if gw.findChildren(type(gw.range_edits['x'][0]))[0] is None:
@@ -2028,7 +2523,7 @@ def run(out_dir) -> int:
             raise AssertionError(f'FRAP group graph series: {[(s.equals, s.err) for s in means]}')
         fp.view.setCurrentIndex(fp.view.findData('curve'))
         # line profile and a measurement table
-        win.show_tab('profile_tab')
+        win.set_view_mode('line')
         win.profile_panel.set_line((10, 10, 60, 40))
         app.processEvents()
         pw = win.open_graph('profile')
@@ -2120,30 +2615,226 @@ def run(out_dir) -> int:
             raise AssertionError('blank window import')
         key = bw.key
         st = bw.state()
-        bw.close()
-        win.graph_wins.pop(key)
+        tables0, nseries0 = set(bw.tables()), len(bw.spec.series)
+        gw = win.graph_win  # one window: every graph is a document in its sidebar
+        if gw is not ow or gw.doc_for('frap') is None or gw.doc_for(key) is None:
+            raise AssertionError('graphs not documents of one window')
+        gw.remove_doc(gw.doc_for(key))
         win._apply_project_settings({'graphs': {key: st}})
-        rw = win.graph_wins.get(key)
-        if rw is None or set(rw.tables()) != set(bw.tables()) or len(rw.spec.series) != len(bw.spec.series):
-            raise AssertionError('blank graph window not restored')
-        ow.close()
-        win.graph_wins.pop('frap', None)
+        rd = gw.doc_for(key)
+        if rd is None or set(rd.tables()) != tables0 or len(rd.spec.series) != nseries0:
+            raise AssertionError('blank graph not restored')
+        # 새 그래프 (owner request 2026-11-09): 종류 → 축 배치 → 그룹, X / Y as 범주 or 값,
+        # several Y columns, groups left out and ordered, significance brackets
+        from PySide6.QtCore import Qt
+        from .graph_editors import STATS_DEFAULTS
+        from .settings import view_settings
+        view_settings.set_defaults('stats', {'display': 'both', 'bracket': 'line'})
+        rng = np.random.default_rng(3)
+        lines = ['group,image,a,b']
+        for g, mu in (('Ctrl', 10.0), ('KO', 14.0), ('Drug', 10.3)):
+            lines += [f'{g},i{k % 3},{rng.normal(mu, 1.5):.4f},{rng.normal(mu * 2, 1.5):.4f}' for k in range(10)]
+        cp = gdir / 'groups.csv'
+        cp.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        wz = gw.start_wizard_csv(str(cp), run=False)
+        m = wz.spec.mapping
+        if not (m.x == 'group' and m.x_cat and m.ys == ['a'] and wz.spec.chart == 'strip'):
+            raise AssertionError(f'wizard guess {m} {wz.spec.chart}')
+        wz._kind('bar')
+        wz.go(2)  # 표 가져오기 (0) → 종류 (1) → 축 배치 (2) → 그룹 (3)
+        wz.mapping._add_y()
+        wz.go(3)
+        wz.groups.refresh()
+        it = wz.groups.tree.topLevelItem(2)  # Drug: left out
+        it.setCheckState(0, Qt.CheckState.Unchecked)
+        if wz.spec.cat_hidden != ['Drug'] or len(wz.spec.series) != 2:
+            raise AssertionError(f'wizard groups {wz.spec.cat_hidden} {[s.y for s in wz.spec.series]}')
+        nd = wz.finish()
+        if nd is None or gw.doc is not nd or nd.spec.stats.display != 'both' or nd.spec.stats.bracket != 'line':
+            raise AssertionError('wizard graph / stats defaults from Preferences')
+        cats = [r[1] for r in G.plotted_table(gw.spec, gw.tables()).rows]
+        if 'Drug' in cats or set(cats) != {'Ctrl', 'KO'}:
+            raise AssertionError(f'hidden group drawn {set(cats)}')
+        gw.spec.cat_hidden, gw.spec.cat_order = [], ['KO', 'Ctrl', 'Drug']
+        gw._data_changed()
+        if G.categories(gw.spec, gw.tables()) != ['KO', 'Ctrl', 'Drug']:
+            raise AssertionError('group order')
+        # X 값 / Y 범주: the axes swap (horizontal categories)
+        gw.mapping_ed._role('x', False)
+        app.processEvents()
+        if not gw.spec.horizontal or gw.spec.mapping.ys != ['group']:
+            raise AssertionError(f'axes not swapped {gw.spec.mapping}')
+        gw.mapping_ed._role('x', True)
+        app.processEvents()
+        gw.spec.stats.on, gw.spec.stats.series = True, 'a'
+        gw.render()
+        res = gw.art.get('stats')
+        if res is None or res.method != 'anova_tukey' or len(res.pairs) != 3:
+            raise AssertionError(f'stats {res}')
+        p = {(x, y): q for x, y, q in res.pairs}
+        if not (p[('KO', 'Ctrl')] < 0.001 and p[('Ctrl', 'Drug')] > 0.05):
+            raise AssertionError(f'stats p {p}')
+        marks = [t.get_text() for t in gw.art['ax'].texts if t.get_gid() == 'stats']
+        if len(marks) != 3 or not any('****' in t or '***' in t for t in marks):
+            raise AssertionError(f'stats marks {marks}')
+        gw.spec.stats.method, gw.spec.stats.pairs_mode, gw.spec.stats.ref = 'mwu', 'ref', 'Ctrl'
+        gw.spec.stats.tail = 'greater'
+        gw.render()
+        if [(a, b) for a, b, _p in gw.art['stats'].pairs] != [('Ctrl', 'KO'), ('Ctrl', 'Drug')]:
+            raise AssertionError(f'reference pairs {gw.art["stats"].pairs}')
+        sd = gw.open_stats(run=False)
+        if sd is None or sd.editor.diag.rowCount() != 3 or not sd.editor.cap.toPlainText():
+            raise AssertionError('stats window')
+        sd.close()
+        gw.stats_ed.refresh()
+        st_back = G.GraphSpec.from_dict(gw.spec.to_dict())
+        if st_back.stats.ref != 'Ctrl' or st_back.mapping.ys != gw.spec.mapping.ys:
+            raise AssertionError('stats / mapping not saved')
+        view_settings.set_defaults('stats', None)
+        if STATS_DEFAULTS['display'] != 'stars':
+            raise AssertionError('stats defaults')
+        gw.remove_doc(nd)
+        # one source chip per tool; tools without results are greyed out
+        chips = getattr(gw, 'chips', None)
+        if chips:
+            dis = [c for c in chips.values() if not c.isEnabled()]
+            if dis and not dis[0].toolTip():
+                raise AssertionError('disabled source chip without a hint')
+        gw.remove_doc(gw.doc_for('frap'))
         # graph settings are saved in the project and used when the window opens again
         from .project import read_project
         fw = win.open_graph('frap')  # the tab shows the recovery curve again
         fw.spec.title = 'saved in project'
         proj = gdir / 'graph.cyproj'
         win.write_project_to(proj)
-        win.graph_wins.pop('frap').close()
+        gw.remove_doc(gw.doc_for('frap'))
         win._apply_project_settings(read_project(proj)[0])
         fw = win.open_graph('frap')
         if fw.spec.title != 'saved in project':
             raise AssertionError('graph settings not restored from the project')
-        for w in list(win.graph_wins.values()):
-            w.close()
+        gw.close()
         win.set_dirty(False)
         win.close()
         return f'{len(files) + 1} files, {len(G.CHARTS)} chart types'
+
+    def export_crop_figure_step():
+        """v0.59: 파일 › 내보내기 (one window for every export), crop ROI
+        copy / paste / 수정 / 점 편집 (polygon crops), the Figure window's
+        figures sidebar and table editing (＋, ×, dragged titles)."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+
+        from .app import MainWindow
+        from .crops import polys_of
+        from .export_dialog import ExportDialog
+        app = QApplication.instance() or QApplication([sys.argv[0]])
+        win = MainWindow()
+        for _ in range(2):
+            win._add_item(_synthetic_item())
+        win.file_list.setCurrentRow(0)
+        app.processEvents()
+        it = win.current
+        # crops: a rectangle, a polygon (bbox = its rectangle), copy / paste
+        it.crops.clear()
+        it.crop_polys = []
+        it.add_crop(2, 2, 22, 18)
+        poly = [(30, 5), (50, 8), (44, 30)]
+        it.add_crop_poly(poly)
+        if tuple(it.crops[1]) != (30, 5, 50, 30) or polys_of(it)[1] is None:
+            raise AssertionError(f'polygon crop bbox {it.crops[1]}')
+        win._refresh_crop_list(select=1, current=True)
+        win._crop_sel = 1
+        win.copy_crop()
+        win.paste_crop()
+        if len(it.crops) != 3 or polys_of(it)[2] != polys_of(it)[1]:
+            raise AssertionError('crop paste')
+        win._crop_sel = 2
+        win.edit_crop('points')
+        if win.canvas.crop_menu_enabled is False or len(win.canvas._handle_points()) != 3:
+            raise AssertionError(f'점 편집 handles {len(win.canvas._handle_points())}')
+        win._crop_points(2, [(30, 5), (50, 8), (52, 20), (44, 30)])
+        if len(polys_of(it)[2]) != 4 or it.crops[2][2] != 52:
+            raise AssertionError(f'점 편집 {polys_of(it)[2]} {it.crops[2]}')
+        win._crop_sel = 0
+        win.edit_crop('resize')
+        if len(win.canvas._handle_points()) != 8:
+            raise AssertionError('수정: 8 handles')
+        win._crop_resized(0, 2, 2, 26, 20)
+        if tuple(it.crops[0]) != (2, 2, 26, 20):
+            raise AssertionError(f'crop resize {it.crops[0]}')
+        win.edit_crop(None)
+        # menus: 그래프 and Figure at the top, no export items left in Tool
+        menus = [a.text() for a in win.menuBar().actions()]
+        tool_items = [a.text() for g in (a.menu() for a in win.tool_menu.actions() if a.menu())
+                      for m in (b.menu() for b in g.actions() if b.menu()) for a in m.actions()]
+        if menus != ['파일', 'Tool', 'View', '그래프', 'Figure'] or any(
+                '내보내기' in t or '그래프 편집 창' in t for t in tool_items):
+            raise AssertionError(f'menus {menus} / Tool items {tool_items}')
+        # the export window: images, crops (polygon outside = 0), ROIs, info, project
+        dlg = ExportDialog(win)
+        exp = out / 'export_window'
+        dlg.dest.setText(str(exp))
+        dlg.target.setCurrentIndex(dlg.target.findData('all'))
+        for k, row in dlg.items.items():
+            row.setCheckState(0, Qt.CheckState.Checked if k in ('image', 'crop', 'info', 'project')
+                              else Qt.CheckState.Unchecked)
+        dlg.per_image.setChecked(True)
+        res = dlg.run(ask=False)
+        dlg.deleteLater()
+        names = [Path(f).name for f in res.files]
+        if res.errors or not res.files or not any('crop' in n for n in names) \
+                or not any(n.endswith('.cyproj') for n in names):
+            raise AssertionError(f'export window: {names} {res.errors}')
+        # Figure window: several figures, table ＋ / × / dragged titles
+        win.open_figure()
+        fw = win.figure_win
+        fw.src_combo.setCurrentIndex(1)
+        app.processEvents()
+        fw.fill_row()
+        nc = fw.spec.ncols
+        if fw.table.columnCount() != nc + 1 or fw.table.rowCount() != fw.spec.nrows + 1:
+            raise AssertionError('no ＋ row / column')
+        fw.add_at_end('row')
+        fw.add_at_end('col')
+        if fw.spec.nrows != 2 or fw.spec.ncols != nc + 1:
+            raise AssertionError('＋ did not add a row / column')
+        h = fw.table.horizontalHeader()
+        if h._on_x(h.x_center(0).toPoint()) != 0:
+            raise AssertionError('× beside the column title')
+        fw.spec.rows[1].text = 'second'
+        fw.move_label('row', 1, 0)
+        if fw.spec.rows[0].text != 'second':
+            raise AssertionError('dragged row title did not move the row')
+        fw._remove('col', nc)
+        if fw.spec.ncols != nc:
+            raise AssertionError('column not removed')
+        first = fw.spec
+        fw.rename_figure(0, 'A')
+        dup = fw.duplicate_figure()
+        if fw.spec is not dup or dup.nrows != first.nrows or dup.cells[1][0].item is not first.cells[1][0].item:
+            raise AssertionError('Figure duplicate')
+        fw.new_figure('C')
+        if fw.figure_names() != ['A', 'A (복제)', 'C'] or fw.spec.nrows != 1:
+            raise AssertionError(f'figures {fw.figure_names()}')
+        fw.show_figure(0)
+        if fw.spec is not first or fw.table.rowCount() != first.nrows + 1:
+            raise AssertionError('switching figures')
+        saved = fw.export_all(out / 'figures')
+        if len(saved) != 3 or not all(p.stat().st_size for p in saved):
+            raise AssertionError(f'모든 Figure 저장 {saved}')
+        proj = out / 'figures.cyproj'
+        win.write_project_to(proj)
+        from .project import read_project
+        data = read_project(proj)[0]
+        if [f['name'] for f in data.get('figures', [])] != ['A', 'A (복제)', 'C']:
+            raise AssertionError('figures not in the project')
+        fw.remove_figure(2)
+        if fw.figure_names() != ['A', 'A (복제)']:
+            raise AssertionError('Figure remove')
+        fw.close()
+        win.set_dirty(False)
+        win.close()
+        return f'{len(res.files)} files exported, 3 figures'
 
     step('readers import', readers)
     step('HDF5 non-ASCII path', hdf5_unicode_path)
@@ -2166,7 +2857,12 @@ def run(out_dir) -> int:
     step('batch analysis', batch_step)
     step('graph editor', graph_step)
     step('main window', window)
+    step('preferences', preferences_step)
     step('design system', design_system)
+    step('export window + crop edit + figures', export_crop_figure_step)
+    from . import selftest2
+    for name, fn in selftest2.STEPS:
+        step(name, lambda fn=fn: fn(out))
 
     text = '\n'.join(log) + f'\n\n{"PASSED" if ok else "FAILED"}\n'
     (out / 'selftest.log').write_text(text, encoding='utf-8')
