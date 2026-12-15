@@ -49,6 +49,14 @@ class FlowCanvas(QWidget):
     def set_flow(self, flow: FlowLayout, sel: int, errors=()):
         self.flow = flow
         self.sel = sel
+        small = QFont(self.font())
+        small.setPointSizeF(max(8.0, small.pointSizeF() - 2))
+        fm = QFontMetrics(small)
+        names = [i18n.tr(t) for r in flow.rows for t in r.tables[:1]] if flow.value is not None else []
+        last = flow.lanes[flow.order[-1]] if flow.order else None
+        if last is not None and last.kind == 'roi':
+            names += [n for _r, n in last.names]
+        self._right = max([fm.horizontalAdvance(n) + 60 for n in names] + [0])
         self.errors = set(errors)
         if self.focus_lane is not None and self.focus_lane not in flow.lanes:
             self.focus_lane = None
@@ -75,7 +83,7 @@ class FlowCanvas(QWidget):
         f = self.flow
         if not f or not f.order:
             return self.GUTTER + 200
-        return self.lane_x(f.order[-1]) + self.RIGHT
+        return self.lane_x(f.order[-1]) + max(self.RIGHT, getattr(self, '_right', 0))
 
     def _width(self) -> float:
         return max(self.content_width(), self.fill_w / self.scale)

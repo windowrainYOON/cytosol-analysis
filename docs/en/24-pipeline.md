@@ -48,7 +48,7 @@ settings file (`.json`) with **Import** opens this window too.
     `Measure · Signal intensity`). The second line shows **input → result names** (e.g. `Cyto, Spot → Cyto_noSpot`).
   - Right-click: up · down · duplicate · switch off (skip) · **Delete Stage…**.
   - A stage using a name no earlier stage makes shows `⚠ Check` (list) / an orange `missing ROI` (flow).
-- **Right (inspector, 430)**: the settings cards of the selected stage. Every stage reads **input → what to do → details →
+- **Right (inspector, 480)**: the settings cards of the selected stage. Every stage reads **input → what to do → details →
   result name**; ROI inputs and channel inputs are separate cards. Below the result-name card, **Where this ROI is used**
   lists each ROI the stage makes with its lane colour, its kind (region · per timepoint / spot region / track) and a
   button per stage that reads it (click to go there).

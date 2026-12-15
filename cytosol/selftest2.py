@@ -1361,6 +1361,15 @@ def _pipeline_flow_check(app, pw, out: Path):
     if pw.view_stack.currentWidget() is not pw.flow_scroll:
         raise AssertionError('flow view not the default')
     pw.flow_canvas.grab().save(str(out / 'pipeline_flow.png'))
+    # every stage editor fits the inspector (nothing cut at its right edge)
+    from .ui.fit import overflow
+    for r in range(len(spec.stages)):
+        pw._flow_clicked(r)
+        app.processEvents()
+        app.processEvents()
+        cut = overflow(pw.editor.widget(), pw.editor.viewport().width())
+        if cut:
+            raise AssertionError(f'pipeline inspector, stage {r + 1}: {cut[:3]}')
     # a lane click shows the stage that made that ROI, with where it is used
     pw._lane_clicked('Spot')
     if pw.sel != fl.maker('Spot'):

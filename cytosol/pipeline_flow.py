@@ -175,6 +175,7 @@ def layout(spec) -> FlowLayout:
 
     need_image = any(st['kind'] in ('start.load', 'start.auto_group') or from_image(st) for st in stages)
     image = new_lane('image', 'gray', -1, '이미지') if need_image else None
+    ptracks = []                       # names made by particle tracking (cells for 세포질 추적)
     value = None
     for i, st in enumerate(stages):
         k, s = st['kind'], st.get('settings') or {}
@@ -185,6 +186,9 @@ def layout(spec) -> FlowLayout:
         if not row.enabled:
             continue
         ins = _inputs(st)
+        if k == 'roi.track' and not s.get('input') and s.get('algorithm') == 'cytosol' \
+                and (s.get('cell_track') or {}).get('algorithm') == 'particle' and ptracks:
+            ins = ins + [ptracks[-1]]          # its cells come from that particle tracking (shown as an input)
         row.missing = [n for n in ins if n not in cur]
         row.ins = list(dict.fromkeys(cur[n] for n in ins if n in cur))
         for n in ins:
@@ -192,6 +196,8 @@ def layout(spec) -> FlowLayout:
                 ln = lanes[cur[n]]
                 ln.used_to = max(ln.used_to, i)
         made = P.produced(st)
+        if k == 'roi.track' and s.get('algorithm', 'particle') == 'particle':
+            ptracks.extend(made)
         if from_image(st) and image is not None:
             row.ins = [image.key] + row.ins
             image.used_to = max(image.used_to, i)
