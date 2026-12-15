@@ -1173,37 +1173,38 @@ def nucleus_odd(mask, solidity_min=0.85) -> bool:
     return False
 
 
-def review_chips(it, settings) -> dict:
-    """chip key -> count for one image (only the keys switched on)."""
+def review_chips(it, settings, cells=False) -> dict:
+    """chip key -> count for one image (only the keys switched on);
+    cells=True: chip key -> the cell numbers it flags (count / failed: [])."""
     on = settings.get('chips') or {}
     lo, hi = (settings.get('cells') or [3, 40])[:2]
     c = it.cells
     out = {}
     if c is None or not len(c):
         if on.get('failed', True):
-            out['failed'] = 1
+            out['failed'] = [] if cells else 1
         return out
     n = len(c)
     if on.get('count') and not (lo <= n <= hi):
-        out['count'] = n
+        out['count'] = [] if cells else n
     nuc = np.asarray(c.nuclei) if c.nuclei is not None else None
     sol = NUC_SHAPE.get(settings.get('nuc_shape', 'normal'), 0.85)
-    t = odd = none = edge = 0
+    flag = {'touching': [], 'nuc_shape': [], 'no_nucleus': [], 'edge': []}
     for i in c.ids():
         if nuc is not None:
             m = (np.asarray(c.labels) == i) & (nuc > 0)
             k = ndi.label(m)[1]
             if k >= 2:
-                t += 1
+                flag['touching'].append(i)
             if k == 0:
-                none += 1
+                flag['no_nucleus'].append(i)
             elif on.get('nuc_shape') and nucleus_odd(m, sol):
-                odd += 1
+                flag['nuc_shape'].append(i)
         if c.touches_frame(i):
-            edge += 1
-    for key, v in (('touching', t), ('nuc_shape', odd), ('no_nucleus', none), ('edge', edge)):
+            flag['edge'].append(i)
+    for key, v in flag.items():
         if on.get(key) and v:
-            out[key] = v
+            out[key] = v if cells else len(v)
     return out
 
 
@@ -1424,6 +1425,50 @@ class Runner:
         self.state.done = [d for d in self.state.done if d < index]
         return self.run()
 
+    def _set_alias(self, stage, items):
+        """Names a detect / track stage gives (they read the image's own ROIs)."""
+        from . import pipeline_roi as R
+        s = stage.get('settings') or {}
+        for it in items:
+            if not isinstance(getattr(it, 'pipe_alias', None), dict):
+                it.pipe_alias = {}
+            if stage['kind'] == 'detect.roi':
+                m = R.METHODS.get(s.get('method', 'cells'), R.METHODS['cells'])
+                for n, _kind in R.detect_outputs(stage):
+                    role = next(r for r, d, _k, _t in m[1] if (s.get('names') or {}).get(r, d) == n)
+                    it.pipe_alias[n] = R.ROLE_BASE[role]
+            elif stage['kind'] == 'roi.track' and s.get('out'):
+                alg = R.TRACKERS.get(s.get('algorithm', 'particle'), R.TRACKERS['particle'])
+                it.pipe_alias[s['out']] = R.ROLE_BASE[alg[1]]
+
+    def replay(self, upto):
+        """In a new process (CLI resume / rerun): rebuild what stages 1..upto
+        made in memory from the project's ROIs. Detect / track stages only give
+        their names back (their ROIs, maybe edited at the review, are kept);
+        ROI ops, filters and measurements run again on those ROIs, so edits
+        made at the review reach every table."""
+        st = self.state
+        st.tables = {}
+        for it in self.items:
+            it.pipe_objects = {}
+            it.pipe_alias = {}
+        items = self.active_items()
+        for i, stage in enumerate(self.spec.stages[:upto]):
+            if not stage.get('enabled', True):
+                continue
+            k = stage['kind']
+            if k in ('detect.roi', 'roi.track'):
+                self._set_alias(stage, items)
+                continue
+            if stage_group(stage) in ('start', 'detect', 'track', 'roi_track', 'human', 'end'):
+                continue
+            self._log(event='replay', index=i + 1, kind=k, title=stage_title(stage))
+            try:
+                self.run_stage(i, stage)
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                st.errors.append(f'{i + 1}단계 {stage_title(stage)}: {exc}')
+
     def run_stage(self, i, stage) -> bool:
         from . import batch
         k = stage['kind']
@@ -1545,13 +1590,7 @@ class Runner:
         if k == 'detect.roi':
             m = R.METHODS.get(s.get('method', 'cells'), R.METHODS['cells'])
             errs = self._batch(i, stage, items, m[3])
-            for it in items:
-                if not isinstance(getattr(it, 'pipe_alias', None), dict):
-                    it.pipe_alias = {}
-                al = it.pipe_alias
-                for n, _kind in R.detect_outputs(stage):
-                    role = next(r for r, d, _k, _t in m[1] if (s.get('names') or {}).get(r, d) == n)
-                    al[n] = R.ROLE_BASE[role]
+            self._set_alias(stage, items)
             if m[3] == 'cells':
                 review = next((x for x in self.spec.stages[i + 1:] if x['kind'] == 'human.review'), None)
                 rs = (review or {}).get('settings') or default_stage('human.review')['settings']
@@ -1564,11 +1603,7 @@ class Runner:
             errs = self._batch(i, stage, items, alg[4])
             if alg[4] == 'track' and s.get('signal_thr') is not None:
                 self._signal_threshold(items, stage)
-            for it in items:
-                if not isinstance(getattr(it, 'pipe_alias', None), dict):
-                    it.pipe_alias = {}
-                if s.get('out'):
-                    it.pipe_alias[s['out']] = R.ROLE_BASE[alg[1]]
+            self._set_alias(stage, items)
             self._log(event='stage_done', index=i + 1, images=len(items), errors=len(errs))
             return False
         if k in ('roi.op', 'roi.filter'):

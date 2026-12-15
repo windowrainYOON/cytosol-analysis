@@ -13,6 +13,11 @@
   python -m cytosol.pipe status OUT                  progress.jsonl / summary.json
   python -m cytosol.pipe resume OUT                  검토에서 멈춘 실행을 이어서
   python -m cytosol.pipe rerun OUT --from N          N단계부터 다시
+  python -m cytosol.pipe roi show OUT [--image I]    검토 이미지: 세포 번호 PNG + 세포별 값 · 칩
+  python -m cytosol.pipe roi edit OUT IMAGE [--merge 3,4] [--cut "x,y x,y"] [--delete 5]
+                         [--new "x,y x,y x,y"] [--nucleus 5[:thr]] [--redetect key=val,…]
+                         [--reset] [--exclude REASON]    검토에서 멈춘 동안 세포 ROI 고치기
+  python -m cytosol.pipe freeze FILE                 '탭의 현재 설정' 단계에 지금 설정을 넣어 고정
 
 Every command prints plain text, or one JSON object with --json, so another
 program (or Claude Code) can drive it: inspect → presets → new / edit →
@@ -69,6 +74,15 @@ def headless():
             False if kind == 'destructive' else None if kind == 'choose'
             else QMessageBox.StandardButton.Ok)
     dialogs.HEADLESS = _say
+    from PySide6.QtWidgets import QFileDialog
+
+    def _no_file(*x, **k):   # e.g. open_project asking for moved images: no answer, never wait
+        print('INFO: file chooser skipped:', *[str(v) for v in x[1:2]], file=sys.stderr)
+        return ''
+    QFileDialog.getExistingDirectory = staticmethod(_no_file)
+    QFileDialog.getOpenFileName = staticmethod(lambda *x, **k: (_no_file(*x), ''))
+    QFileDialog.getOpenFileNames = staticmethod(lambda *x, **k: ([], ''))
+    QFileDialog.getSaveFileName = staticmethod(lambda *x, **k: (_no_file(*x), ''))
     _APP = QApplication.instance() or QApplication([sys.argv[0]])
     from . import i18n
     i18n.install()
@@ -226,6 +240,7 @@ def cmd_run(a):
         for k in ('only', 'images'):
             if getattr(a, k):
                 args += [f'--{k}', getattr(a, k)]
+        args += ['--review', a.review]
         log = open(out / 'pipe_run.log', 'w')
         p = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                              cwd=str(Path(__file__).resolve().parents[1]))
@@ -259,7 +274,8 @@ def save_state(r, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     r.win.write_project_to(out / 'project.cyproj')
-    (out / 'run_state.json').write_text(json.dumps({'spec': r.spec.to_dict(), 'state': r.state.to_dict()},
+    (out / 'run_state.json').write_text(json.dumps({'spec': r.spec.to_dict(), 'state': r.state.to_dict(),
+                                                    'review_log': r.review_log},
                                                    ensure_ascii=False, indent=1, default=str), encoding='utf-8')
 
 
@@ -270,6 +286,7 @@ def _restore(out):
     win = headless()
     win.open_project(out / 'project.cyproj')
     spec = P.PipelineSpec.from_dict(d['spec'])
+    d['state']['review_log'] = d.get('review_log') or []
     return win, spec, d['state']
 
 
@@ -300,10 +317,18 @@ def _continue(a, start):
         if st['kind'] == 'start.load':
             st['enabled'] = False
     r = _runner(a, spec, win, a.out)
-    r.state.tables = {}
+    for k in ('excluded', 'chips', 'errors', 'review_stage', 'review_images', 'done'):
+        if k in state:
+            setattr(r.state, k, state[k])
+    r.review_log = list(state.get('review_log') or [])
     r.state.started = time.time()
-    r.state.stage = start if start is not None else state.get('stage', 0)
-    res = r.run() if start is None else r.rerun_from(start)
+    upto = start if start is not None else state.get('stage', 0)
+    r.replay(upto)          # names, ROI ops, filters and tables of the stages before (edited ROIs)
+    r.state.done = [d for d in r.state.done if d < upto]
+    r.state.stage = upto
+    if start is None:
+        r.state.review_images = []
+    res = r.run()
     if res == 'review':
         save_state(r, a.out)
         return 2
@@ -311,6 +336,37 @@ def _continue(a, start):
     _out(a, summ, f'끝: {a.out}')
     del P
     return 0
+
+
+def cmd_freeze(a):
+    """Stages that use '탭의 현재 설정' get today's settings written in, so
+    the file gives the same result after Preferences change."""
+    from . import pipeline as P
+    from .project import widget_state
+    spec = P.PipelineSpec.load(a.file)
+    win = headless()
+    done = []
+    for i, st in enumerate(spec.stages, start=1):
+        s = st.setdefault('settings', {})
+        panel = P.stage_meta(st).get('panel')
+        if panel == 'cyto_track':
+            if not s.get('cell_track'):
+                s['cell_track'] = win.cell_track_panel.settings().to_dict()
+                done.append(i)
+            continue
+        obj = P._panel_obj(win, panel)
+        if obj is None or s.get('panel'):
+            continue
+        s['panel'] = {k: v for k, v in widget_state(obj).items() if v.get('index', 0) != -1}
+        done.append(i)
+    spec.save(a.file)
+    _out(a, {'file': a.file, 'frozen': done},
+         f'{a.file}: ' + (f'{", ".join(map(str, done))}단계 설정 고정' if done else '고정할 단계 없음'))
+
+
+def cmd_roi(a):
+    from . import pipe_review
+    return pipe_review.main(a)
 
 
 def cmd_resume(a):
@@ -346,8 +402,15 @@ def main(argv=None):
         (('--images',), {}), (('--dry-run',), {'action': 'store_true'}), (('--background',), {'action': 'store_true'}),
         (('--review',), {'choices': ['stop', 'skip'], 'default': 'skip'}))
     add('status', cmd_status, (('out',), {}))
-    add('resume', cmd_resume, (('out',), {}))
-    add('rerun', cmd_rerun, (('out',), {}), (('--from',), {'dest': 'from_', 'type': int, 'required': True}))
+    review = (('--review',), {'choices': ['stop', 'skip'], 'default': 'skip'})
+    add('resume', cmd_resume, (('out',), {}), review)
+    add('rerun', cmd_rerun, (('out',), {}), (('--from',), {'dest': 'from_', 'type': int, 'required': True}), review)
+    add('freeze', cmd_freeze, (('file',), {}))
+    many = {'action': 'append', 'default': []}
+    add('roi', cmd_roi, (('action',), {'choices': ['show', 'edit']}), (('out',), {}), (('image',), {'nargs': '?'}),
+        (('--image',), {'dest': 'image_opt'}), (('--merge',), many), (('--cut',), many), (('--delete',), many),
+        (('--new',), many), (('--nucleus',), many), (('--redetect',), {}), (('--reset',), {'action': 'store_true'}),
+        (('--exclude',), {}))
     a = ap.parse_args(argv)
     return a.fn(a) or 0
 

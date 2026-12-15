@@ -276,6 +276,12 @@ owner writes in Korean, so reply in Korean.
   **Running analyses for the owner headless** (Remote Control, unattended): `python3 -m
   cytosol.pipe inspect <folder>` → `presets` → `new my.cypipe --from <preset>` / `edit --set` →
   `validate --folder` → `run --dry-run` → `run [--background]` → read `summary.json`.
+  **Review on the command line** (v0.79, `pipe_review.py`; project skill `.claude/skills/pipeline`):
+  `run --review stop` (forwarded by `--background`) → `roi show OUT` (numbered PNG + per-cell rows,
+  `review_chips(cells=True)`) → `roi edit OUT IMAGE` (merge / cut / delete / new / nucleus / redetect / reset /
+  exclude; original in `review/original/`, `review_log.csv`) → `resume` (`Runner.replay`: aliases back, ROI ops /
+  filters / measurements before the review run again on the edited ROIs); `freeze FILE` writes the tab settings
+  into `panel=None` stages. The headless window answers file choosers with nothing.
 - **Tool groups** (v0.73): Tool › 검출 (세포질 ROI, 입자 ROI, mitoROI) / 추적 (입자 추적,
   세포질 강도 추적) / 측정 (등거리 띠, Coloc 2, FRAP 측정, 미토 형태 (MiNA)). No 강도 측정 tab
   (`MainWindow.HIDDEN_TABS = ('intensity_tab',)`, `export_dialog.HIDDEN_KINDS`; the panel stays
@@ -485,6 +491,7 @@ keep each button's signals: `scripts/signal_map.py snap` before / after +
 | `i18n.py`, `i18n_en.py` | 화면 언어 (한국어 / English): Qt setter / getter wrapping, translation tables |
 | `pipeline_roi.py`, `pipeline_editors.py` | 파이프라인 v4: named-ROI stages (detect / ROI 연산 / 필터 / 추적 / 측정 / 측정값 연산), parameter columns, v2 conversion; the stage editor cards |
 | `pipeline_flow.py`, `ui/pipeline_flow.py` | 파이프라인 흐름 보기 (v0.78): ROI lane layout (`layout`, pure) and its canvas / step palette / lane chip |
+| `pipe_review.py` | 파이프라인 CLI 검토 (v0.79): `roi show` / `roi edit` on a run stopped at a review |
 | `pipeline.py`, `pipeline_window.py`, `pipeline_presets.py`, `pipe.py` | 파이프라인: stage schema, objects, operations, measurements, runner + result folder; window, review band, library; presets; headless CLI `python3 -m cytosol.pipe` |
 | `cell_track.py`, `cell_track_panel.py` | 세포질 강도 추적 tab: cells per frame, linking, exclusion, intensities, filters |
 | `track_change.py` | 입자 추적 › 6 신호 변화 트랙: tracking score, on / off kinds, outputs |
@@ -658,5 +665,6 @@ not affected.
 | dev branch | 0.76.3 | Owner report (2026-12-01, 불러오는 중… window drawn as a box in a box on macOS): a window-modal `RoundedDialog` with a parent became a macOS sheet, which paints its own opaque rounded window around the panel; floating windows (alert / prompt / progress / task) are now shown application-modal (`RoundedDialog.setVisible`), self-test checks it |
 | dev branch | 0.77.0 | (also contains 0.76.3) Owner request (2026-12-01, FRAP x axis a stub next to a long legend name, "범주가 들어가는 공간을 따로 고정해주고, 그래프 들어가는 공간도 고정", user-resizable in FRAP and the graph window): legend and plot get spaces of their own: live box (FRAP, line profile) legend column beside the plot (`ui.legend.PlotSplitter`, white divider dragged = widths; `PlotGrip` at the box top dragged = plot height 110–520, double-click = 150; `layout/live_legend_w`, `layout/live_plot_h`), FRAP live plot without an in-plot legend (`frap.legend_entries`, `FrapPanel.legend`), saved FRAP figures wrap long legend names (`plot_text.wrap`); graph window 그래프 위 / 오른쪽 legends in a gridspec band of their own (`graph._legend_band`, `GraphSpec.legend_space` %, 0 = 자동: lines above / 30 % right; names wrap to it, legend out of the layout), 모양 › 범례 › 범례 칸 크기; plot area still dragged / resized by hand |
 | dev branch | 0.78.0 | Owner pick (2026-12-08 15:47 KST, "B가 낫다. ROI 그룹별로 색 나누는것도 잘 했네. 이대로 가자. 개발해"; mockup B): pipeline window as ROI colour lanes: step palette sidebar (search, drag onto the flow / a lane = that ROI as input, double-click adds), 흐름 | 목록 view, lanes renamed / branched / joined, grey dashed value lane, review / save bands, lane click highlights + opens the maker stage, inspector 430 with 「이 ROI가 쓰이는 곳」; system colour tokens yellow · mint · teal · cyan · indigo · purple · pink · brown; docs 24 |
+| dev branch | 0.79.0 | Owner request (2026-12-15, grill session for a `pipeline` skill: "모두 추천대로 … 개발 시작해"): CLI review for Claude: `pipe roi show` / `roi edit` (`pipe_review.py`), per-cell review chips, `pipe freeze`; fixes: `resume` / `rerun` had no `--review` (AttributeError) and lost names, ROI ops / filters and tables made before the review (`Runner.replay`), `--background` dropped `--review`, the headless window waited on a file chooser; project skill `.claude/skills/pipeline`; docs 24 |
 | dev branch | 0.73.1 | Pipeline fix: the result folder's `summary.json` / `README.txt` are written again after the last stage, so `status` reads `done` (it stayed `running` because the export stage wrote them first) |
 | #50 (main) | 0.53.0 (main) | 핵 다시 찾기: nuclei re-detected inside the (edited) cell ROIs, cells untouched, one nucleus per cell, each cell its own threshold (자동 = own LUT stretch + Otsu over the cell and a 2 µm ring, or a manual value per cell, live), noise in nucleus-free cells dropped (`cellroi.cell_nucleus`, `CellRois.redetect_nucleus`, `nuc_thr` saved in projects); PRD 24h ref-cell nucleus IoU 0.969 |

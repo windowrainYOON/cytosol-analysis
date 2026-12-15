@@ -278,7 +278,28 @@ python3 -m cytosol.pipe run my.cypipe <폴더> [--out DIR] [--only 1,3] [--image
 python3 -m cytosol.pipe status <결과 폴더>        # progress.jsonl / summary.json
 python3 -m cytosol.pipe resume <결과 폴더>        # --review stop 으로 검토에서 멈춘 실행 이어서
 python3 -m cytosol.pipe rerun <결과 폴더> --from 5
+python3 -m cytosol.pipe freeze my.cypipe          # '탭의 지금 설정' 단계에 지금 설정을 넣어 고정
+python3 -m cytosol.pipe roi show <결과 폴더>       # 검토 이미지: 세포 번호 PNG + 세포별 값 · 칩
+python3 -m cytosol.pipe roi edit <결과 폴더> <이미지> --merge 3,4 --cut "x,y x,y" --delete 5 \
+        --new "x,y x,y x,y" --nucleus 5[:threshold] --redetect min_cell_um2=120 --reset --exclude 이유
 ```
 
 명령줄은 기본으로 검토에서 멈추지 않습니다 (`--review skip`). 다음 날 결과 폴더의 `project.cyproj`를 열어
 고친 뒤 뒤 단계만 다시 돌리면 됩니다.
+
+### 명령줄에서 검토하기 (v0.79)
+
+`run … --review stop`(`--background`와 함께 써도 됨)은 검토 단계에서 멈추고 결과 폴더에 `project.cyproj`와
+`run_state.json`을 남깁니다 (종료 코드 2).
+
+- `roi show`는 검토할 이미지마다 `review/<이미지>_rois.png`(세포 노랑 · 핵 흰색 외곽선, 세포 번호, 100 px 눈금)와
+  세포별 면적 · 핵 · 가장자리 · 칩(어느 세포가 걸렸는지)을 보여 줍니다. 좌표는 이미지 픽셀(x 오른쪽, y 아래)입니다.
+- `roi edit`는 한 이미지의 세포 ROI를 고칩니다: 합치기, 선으로 자르기, 지우기, 다각형으로 새 세포, 세포별 핵 다시 찾기
+  (`:값` = threshold), 검출 단계 설정에서 값만 바꿔 다시 검출(`RoiParams` 이름), 원래대로, 이번 분석에서 제외.
+  처음 고칠 때 원래 ROI와 `_before.png`를 `review/`에 남기고, 고칠 때마다 `_after.png`와 `review_log.csv`
+  (`Claude · 합치기` …)에 적습니다.
+- `resume`은 검토 앞의 ROI 연산 · 필터 · 측정을 고친 ROI로 다시 계산하고 (검출 · 추적은 다시 하지 않음) 뒤 단계를 이어서 돌립니다.
+  이름(Cell · Nuc …), 제외한 이미지, 검토 기록도 이어집니다. `rerun --from N`도 같습니다.
+
+`freeze`는 기본 프리셋처럼 '탭의 지금 설정'을 쓰는 단계에 지금 설정(Preferences 초기값)을 써 넣어, 나중에 초기값이
+바뀌어도 같은 결과가 나오게 합니다.

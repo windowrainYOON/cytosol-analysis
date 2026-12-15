@@ -291,7 +291,30 @@ python3 -m cytosol.pipe run my.cypipe <folder> [--out DIR] [--only 1,3] [--image
 python3 -m cytosol.pipe status <result folder>   # progress.jsonl / summary.json
 python3 -m cytosol.pipe resume <result folder>   # continue a run stopped at a review with --review stop
 python3 -m cytosol.pipe rerun <result folder> --from 5
+python3 -m cytosol.pipe freeze my.cypipe          # write today's settings into stages that use the tab's settings
+python3 -m cytosol.pipe roi show <result folder>  # review images: numbered PNG + per-cell values and chips
+python3 -m cytosol.pipe roi edit <result folder> <image> --merge 3,4 --cut "x,y x,y" --delete 5 \
+        --new "x,y x,y x,y" --nucleus 5[:threshold] --redetect min_cell_um2=120 --reset --exclude reason
 ```
 
 The command line does not stop at reviews by default (`--review skip`). Open the result folder's
 `project.cyproj` the next day, fix, and rerun only the later stages.
+
+### Reviewing on the command line (v0.79)
+
+`run … --review stop` (also with `--background`) stops at the review stage and leaves `project.cyproj` and
+`run_state.json` in the result folder (exit code 2).
+
+- `roi show` writes `review/<image>_rois.png` for every image to review (cell outlines yellow, nuclei white, cell
+  numbers, ticks every 100 px) and lists each cell's area, nucleus, edge contact and chips (which cells were
+  flagged). Coordinates are image pixels (x right, y down).
+- `roi edit` fixes one image's cell ROIs: merge, cut along a line, delete, new cell from a polygon, find a cell's
+  nucleus again (`:value` = threshold), detect again with the detection stage's settings and some values changed
+  (`RoiParams` names), reset, leave out of this run. The first edit keeps the original ROIs and `_before.png` in
+  `review/`; every edit writes `_after.png` and a `review_log.csv` row (`Claude · 합치기` …).
+- `resume` computes the ROI ops, filters and measurements before the review again on the edited ROIs (detection and
+  tracking are not run again) and goes on with the later stages. Names (Cell, Nuc …), left-out images and the review
+  log carry over. `rerun --from N` does the same.
+
+`freeze` writes today's settings (the Preferences initial values) into the stages that use the tab's current settings,
+as the built-in presets do, so the file gives the same result after the initial values change.

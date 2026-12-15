@@ -1629,6 +1629,110 @@ def pipeline_step(out: Path):
     _close(win)
 
 
+def pipeline_review_cli_step(out: Path):
+    """파이프라인 CLI 검토 (v0.79): run --review stop on TIFF files → roi show
+    (numbered PNG, per-cell rows) → roi edit (delete, nucleus again, exclude)
+    → resume: the ROI filter / measurement before the review run again on the
+    edited cells, names come back, review_log.csv lists the edits; freeze
+    writes the panel settings in; --background passes --review on."""
+    import contextlib
+    import io as _io
+    import json
+
+    import tifffile
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+    from . import pipe as cli
+    from . import pipeline as P
+    from .app import MainWindow
+    from .ui import dialogs
+
+    saved = [(QMessageBox, n, getattr(QMessageBox, n)) for n in ('information', 'warning', 'critical', 'question')]
+    saved += [(QFileDialog, n, getattr(QFileDialog, n)) for n in
+              ('getExistingDirectory', 'getOpenFileName', 'getOpenFileNames', 'getSaveFileName')]
+    saved += [(dialogs, 'HEADLESS', dialogs.HEADLESS)]
+    before = set(map(id, QApplication.topLevelWidgets()))
+    root = out / 'pipe_review'
+    data = root / 'data'
+    data.mkdir(parents=True, exist_ok=True)
+    yy, xx = np.mgrid[0:256, 0:256]
+    for k in range(2):
+        nuc = np.zeros((256, 256), np.float32)
+        bg = np.full((256, 256), 5, np.float32)
+        for cy, cx in ((70, 70), (70, 180), (180, 120)):
+            r2 = (yy - cy) ** 2 + (xx - cx) ** 2
+            nuc[r2 < 15 ** 2] = 1000
+            bg[r2 < 45 ** 2] = 60
+        a = np.clip(np.stack([nuc, bg]) + np.random.default_rng(k).normal(0, 3, (2, 256, 256)), 0, None)
+        tifffile.imwrite(data / f'rv_{k}.tif', a.astype(np.uint16), imagej=True, resolution=(5.0, 5.0),
+                         metadata={'unit': 'um', 'axes': 'CYX', 'Labels': ['DAPI', 'GFP']})
+    spec = P.PipelineSpec.from_dict({'name': 'rv', 'stages': [
+        {'kind': 'detect.roi', 'settings': {'method': 'cells'}},
+        {'kind': 'roi.filter', 'settings': {'input': 'Cell', 'by': 'value', 'conds': [['Area', '>=', 1]],
+                                            'out': 'Cell_all'}},
+        {'kind': 'measure.roi', 'settings': {'type': 'signal', 'a': 'Cell_all', 'params': ['Area', 'Mean'],
+                                             'name': '앞'}},
+        {'kind': 'human.review', 'settings': {'images': ['*']}},
+        {'kind': 'measure.roi', 'settings': {'type': 'signal', 'a': 'Cyto', 'params': ['Area', 'Mean'],
+                                             'name': '뒤'}},
+        {'kind': 'end.export', 'settings': {}}]})
+    f = spec.save(root / 'rv.cypipe')
+    res = root / 'out'
+
+    def call(*args):
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli.main(list(args))
+        return code, buf.getvalue()
+
+    try:
+        code, _ = call('run', str(f), str(data), '--out', str(res), '--review', 'stop')
+        if code != 2 or not (res / 'run_state.json').exists():
+            raise AssertionError(f'run --review stop: exit {code}')
+        code, txt = call('roi', 'show', str(res), '--json')
+        shown = json.loads(txt)['images']
+        if len(shown) != 2 or any(r['n'] != 3 or not Path(r['png']).exists() for r in shown) \
+                or set(shown[0]['cells'][0]) < {'cell', 'x', 'y', 'area_um2', 'chips'}:
+            raise AssertionError(f'roi show: {txt[:300]}')
+        code, txt = call('roi', 'edit', str(res), 'rv_0', '--delete', '2', '--nucleus', '1', '--json')
+        d = json.loads(txt)
+        if code or d['n'] != 2 or len(d['done']) != 2 or not (res / 'review' / 'rv_0.tif_before.png').exists():
+            raise AssertionError(f'roi edit: {txt[:300]}')
+        call('roi', 'edit', str(res), 'rv_1', '--exclude', 'test')
+        code, _ = call('resume', str(res))
+        summ = json.loads((res / 'summary.json').read_text(encoding='utf-8'))
+        if code or summ['status'] != 'done' or summ['images'] != 1 or summ['tables'] != {'앞': 2, '뒤': 2} \
+                or summ['objects'].get('rv_0.tif', {}).get('Cell_all') != 2 or summ['errors']:
+            raise AssertionError(f'resume after edits: {code} {summ}')
+        log = (res / 'review_log.csv').read_text(encoding='utf-8')
+        if log.count('Claude · ') != 3:
+            raise AssertionError(log)
+        g = root / 'frozen.cypipe'
+        call('new', str(g), '--from', '세포질 ROI · 신호 강도')
+        call('freeze', str(g))
+        if not P.PipelineSpec.load(g).stages[0]['settings'].get('panel') or P.validate(P.PipelineSpec.load(g)):
+            raise AssertionError('freeze')
+        import subprocess
+        seen = {}
+
+        class _Popen:
+            def __init__(self, args, **k):
+                seen['args'], self.pid = args, 0
+        real, subprocess.Popen = subprocess.Popen, _Popen
+        try:
+            call('run', str(f), str(data), '--out', str(root / 'bg'), '--background', '--review', 'stop')
+        finally:
+            subprocess.Popen = real
+        if seen.get('args', [])[-2:] != ['--review', 'stop']:
+            raise AssertionError(f'background args {seen}')
+    finally:
+        for obj, n, v in saved:
+            setattr(obj, n, v)
+        for w in QApplication.topLevelWidgets():
+            if id(w) not in before and isinstance(w, MainWindow):
+                _close(w)
+
+
 def _lint_ui():
     """Screens import the component library (owner rule 2026-11-25, reuse
     rules): no direct QMessageBox / QInputDialog / QProgressDialog calls,
@@ -1908,6 +2012,7 @@ STEPS = [
     ('cell intensity tracking', cell_track_step),
     ('signal change tracks', signal_change_step),
     ('pipeline', pipeline_step),
+    ('pipeline review CLI', pipeline_review_cli_step),
     ('mitoROI', mito_step),
     ('language', language_step),
     ('components + crop view', components_step),
