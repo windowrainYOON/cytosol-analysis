@@ -23,5 +23,9 @@ Each TCF ~10 GB, 13 positions (`…T001P01` … `P13`), ~35 frames ≈ 11 h.
   `ROI "Nuc"이(가) 없습니다` and `Cyto` = whole cell. Drop the Nuc measurement for TCF runs. Cells touching
   the frame are left out (2–3 cells per field in P01 / P07); `roi edit --new` adds a missed one
   (2026-12-15 demo: `Processed/_v0.79_check/roi_demo`).
+- Auto vs Claude on T001P01/03/05/07/10/12 (2026-12-15, `_v0.79_check/roi_auto` vs `roi_compare`): auto found
+  19 of 22 usable cells; misses were cells whose dim rim or an attached bright blob reaches the frame (P07, P10,
+  P12 → `--new`). Bright extracellular particles stuck to a ROI dominate its mean (P05 cell 3: 2.3 % of the area,
+  pHrodo mean 0.241 → 0.043 after a `--cut` + `--delete`): check every bright dot on an outline.
 - After 6 h pHrodo/Cy5 rises in both conditions because Cy5 falls faster (bleaching suspected); compare
   the same timepoints.
