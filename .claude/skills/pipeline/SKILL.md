@@ -14,6 +14,13 @@ Drive the headless CLI `python -m cytosol.pipe` from the repo root with
 - `references/experiments.md`: known experiments (labels, channels, exposure fixes). Read before analysing
   data from a known date; add new experiments after a run.
 
+**MCP tools** (`cytosol` server from `.mcp.json`; `mcp__cytosol__*`): when they are available, use them to
+decide detection settings from the data instead of guessing — `open_images` → `channel_stats` (within cell /
+cyto, `over_t` for trends) → `roi_params` → `detect_cells` with `params` overrides → `cells` / `view` (crop with
+`box`, `max_px` ≤ 800 to save tokens) → `edit_cells`; particles: `particle_settings` → `detect_particles`; other
+tabs: `panel_settings` (`keys` filter) + `run_analysis` → `tables`. Put the chosen values into the pipeline
+(`edit --set`) or `save_project`. Without them, use the CLI below.
+
 `PROJECT_SUMMARY.md` in the repo root is the owner's file: read it, never edit it.
 
 ## Flow

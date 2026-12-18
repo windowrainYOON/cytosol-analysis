@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cytosol": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "cytosol.mcp_server"]
+    }
+  }
+}

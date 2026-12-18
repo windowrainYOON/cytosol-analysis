@@ -1742,6 +1742,85 @@ def pipeline_review_cli_step(out: Path):
                 _close(w)
 
 
+def mcp_step(out: Path):
+    """MCP 서버 (v0.80): the tools Claude calls (open, channel statistics,
+    cell detection with overrides, per-cell rows, edits, particles, a picture,
+    a tab analysis, tables) on two labelled TIFFs; results as compact JSON.
+    Skipped where the mcp package is missing (built apps)."""
+    import asyncio
+    import importlib.util
+    import json
+
+    import tifffile
+    from PySide6.QtWidgets import QApplication
+
+    from .app import MainWindow
+    if importlib.util.find_spec('mcp') is None:
+        print('  (mcp not installed: skipped)')
+        return
+    from . import mcp_server as M
+    data = out / 'mcp'
+    data.mkdir(parents=True, exist_ok=True)
+    yy, xx = np.mgrid[0:256, 0:256]
+    for k in range(2):
+        nuc = np.zeros((256, 256), np.float32)
+        bg = np.full((256, 256), 5, np.float32)
+        for cy, cx in ((70, 70), (70, 180), (180, 120)):
+            r2 = (yy - cy) ** 2 + (xx - cx) ** 2
+            nuc[r2 < 15 ** 2] = 1000
+            bg[r2 < 45 ** 2] = 60
+        for cy, cx in ((50, 95), (90, 160), (200, 140)):
+            bg[(yy - cy) ** 2 + (xx - cx) ** 2 < 5] = 500
+        a = np.clip(np.stack([nuc, bg]) + np.random.default_rng(k).normal(0, 3, (2, 256, 256)), 0, None)
+        tifffile.imwrite(data / f'mc_{k}.tif', a.astype(np.uint16), imagej=True, resolution=(5.0, 5.0),
+                         metadata={'unit': 'um', 'axes': 'CYX', 'Labels': ['DAPI', 'GFP']})
+    before = set(map(id, QApplication.topLevelWidgets()))
+    M._win = MainWindow()
+    try:
+        def call(tool_name, **k):
+            return getattr(M, tool_name).__wrapped__(**k)
+        if len(call('open_images', paths=[str(data)])['images']) != 2:
+            raise AssertionError('open_images')
+        st = call('channel_stats', image='mc_0', channel='GFP')['GFP']
+        if not (st['pct']['50'] < 20 < st['pct']['99'] and len(st['hist']['counts']) == 24):
+            raise AssertionError(f'channel_stats {st}')
+        r = call('detect_cells', images=['mc_0', 'mc_1'], params={'min_cell_um2': 50})
+        if [d['cells'] for d in r] != [3, 3]:
+            raise AssertionError(f'detect_cells {r}')
+        rows = call('cells', image='mc_0')
+        if len(rows) != 3 or not 40 < rows[0]['cyto_mean']['GFP'] < 120:
+            raise AssertionError(f'cells {rows[:1]}')
+        e = call('edit_cells', image='mc_0', delete=[3])
+        if e['cells'] != 2:
+            raise AssertionError(f'edit_cells {e}')
+        p = call('detect_particles', images=['mc_0'],
+                 settings={'channel': 'GFP', 'within': 'cyto', 'method': 'manual', 'manual': 300})[0]
+        if p['particles'] != 2:
+            raise AssertionError(f'detect_particles {p}')
+        img, note = call('view', image='mc_0', box=[0, 0, 128, 128], max_px=64)
+        if not isinstance(img, M.Image) or 'picture px / 0.5' not in note:
+            raise AssertionError(f'view {note}')
+        if call('run_analysis', steps=['roi_measure'])['errors']:
+            raise AssertionError('run_analysis')
+        t = call('tables', name='세포별', columns=['cell', 'GFP_Mean'])
+        if t['n_rows'] != 5:
+            raise AssertionError(f'tables {t}')
+        txt = asyncio.run(M.panel_settings(panel='particle', keys=['spot_k']))
+        if json.loads(txt)['settings'] != {'spot_k': {'value': 3.0}} or '\n' in txt:
+            raise AssertionError(f'panel_settings {txt[:200]}')
+        try:
+            call('view', image='nope')
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError('unknown image')
+    finally:
+        M._win = None
+        for w in QApplication.topLevelWidgets():
+            if id(w) not in before and isinstance(w, MainWindow):
+                _close(w)
+
+
 def _lint_ui():
     """Screens import the component library (owner rule 2026-11-25, reuse
     rules): no direct QMessageBox / QInputDialog / QProgressDialog calls,
@@ -2022,6 +2101,7 @@ STEPS = [
     ('signal change tracks', signal_change_step),
     ('pipeline', pipeline_step),
     ('pipeline review CLI', pipeline_review_cli_step),
+    ('MCP server', mcp_step),
     ('mitoROI', mito_step),
     ('language', language_step),
     ('components + crop view', components_step),
