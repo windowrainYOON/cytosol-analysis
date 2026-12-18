@@ -318,3 +318,14 @@ The command line does not stop at reviews by default (`--review skip`). Open the
 
 `freeze` writes today's settings (the Preferences initial values) into the stages that use the tab's current settings,
 as the built-in presets do, so the file gives the same result after the initial values change.
+
+### Claude driving the app over MCP (v0.80)
+
+The repository's `.mcp.json` registers the `cytosol` MCP server with Claude Code (needs `pip install mcp` in
+`.venv`). The server runs only on this computer (stdio, no network) and keeps one window without a screen open for
+the session, so images are read once. Claude uses channel statistics and trends over time (`channel_stats`),
+pictures with the ROIs (`view`, optionally cropped), the 세포질 ROI settings and detection with other values
+(`roi_params`, `detect_cells`), per-cell values (`cells`), cell fixes (`edit_cells`), particle settings and
+detection (`particle_settings`, `detect_particles`), reading / changing tab settings (`panel_settings`), tab
+analyses (`run_analysis`), result tables (`tables`), saving a project (`save_project`) and pipeline commands
+(`pipe`). Open the saved project in the app to check it. Built apps do not include it.

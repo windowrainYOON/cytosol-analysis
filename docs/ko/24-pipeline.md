@@ -303,3 +303,13 @@ python3 -m cytosol.pipe roi edit <결과 폴더> <이미지> --merge 3,4 --cut "
 
 `freeze`는 기본 프리셋처럼 '탭의 지금 설정'을 쓰는 단계에 지금 설정(Preferences 초기값)을 써 넣어, 나중에 초기값이
 바뀌어도 같은 결과가 나오게 합니다.
+
+### Claude가 MCP로 직접 조작하기 (v0.80)
+
+저장소의 `.mcp.json`이 Claude Code에 `cytosol` MCP 서버를 등록합니다 (`.venv`에 `pip install mcp` 필요).
+서버는 이 컴퓨터 안에서만 돌고(stdio, 네트워크 없음) 세션 동안 화면 없는 창 하나를 열어 두므로 이미지를 한 번만
+읽습니다. Claude는 채널 통계 · 시간별 추이(`channel_stats`), ROI를 그린 그림(`view`, 일부만 잘라 보기), 세포질
+ROI 설정 확인과 다른 값으로 검출(`roi_params`, `detect_cells`), 세포별 값(`cells`), 세포 고치기(`edit_cells`),
+입자 설정과 검출(`particle_settings`, `detect_particles`), 탭 설정 읽기 / 바꾸기(`panel_settings`), 탭 분석
+실행(`run_analysis`), 결과 표(`tables`), 프로젝트 저장(`save_project`), 파이프라인 명령(`pipe`)을 씁니다.
+저장한 프로젝트는 앱에서 열어 확인할 수 있습니다. 빌드된 앱에는 들어 있지 않습니다.

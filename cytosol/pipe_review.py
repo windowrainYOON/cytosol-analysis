@@ -71,14 +71,22 @@ def _find(win, key):
 
 
 def render(it, path, flagged=()):
-    """Composite with cell (yellow) / nucleus (white) outlines, each cell's
-    number at its centre (flagged cells in red), pixel ticks every 100 px."""
+    """render_image saved as a PNG; returns the path."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    render_image(it, flagged).save(path)
+    return str(path)
+
+
+def render_image(it, flagged=(), particles=None, channels=None):
+    """Composite with cell (yellow) / nucleus (white) / particle (magenta)
+    outlines, each cell's number at its centre (flagged cells in red), pixel
+    ticks every 100 px."""
     from PIL import Image, ImageDraw, ImageFont
 
     from .intensity import overlay_image
     c = it.cells
-    rgb = it.composite()
-    img = overlay_image(rgb, c) if c is not None and len(c) else (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
+    rgb = it.composite(channels=channels)
+    img = overlay_image(rgb, c, particles) if c is not None and len(c) else (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
     im = Image.fromarray(img)
     d = ImageDraw.Draw(im)
     h, w = img.shape[:2]
@@ -96,9 +104,7 @@ def render(it, path, flagged=()):
             x, y = c.centroid(l)
             d.text((x, y), str(l), fill=(255, 60, 60) if l in flagged else (255, 230, 0), font=font,
                    anchor='mm', stroke_width=3, stroke_fill=(0, 0, 0))
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    im.save(path)
-    return str(path)
+    return im
 
 
 # chips about the whole image (no cell numbers)
@@ -215,6 +221,15 @@ def edit(win, out, d, it, a):
         it.roi_roles = roles
         it.cells = rois
         note('redetect', a.redetect)
+    apply_edits(win, it, a, note)
+    win.write_project_to(out / 'project.cyproj')
+    render(it, out / 'review' / f'{_safe(it.label)}_after.png')
+    return done
+
+
+def apply_edits(win, it, a, note):
+    """delete → merge → cut → new → nucleus on it.cells (a: lists of the CLI's
+    strings); note(action, roi) records each."""
     c = it.cells
     if c is None:
         raise SystemExit(f'{it.label}: 세포 ROI가 없습니다 (--redetect 로 검출).')
@@ -248,9 +263,6 @@ def edit(win, out, d, it, a):
             raise SystemExit(f'{it.label}: 핵 채널이 없어 핵을 다시 찾을 수 없습니다.')
         found = c.redetect_nuclei(it.planes()[roles['nuc']], ids, thr)
         note('nucleus', ','.join(f'{l}{"" if ok else "(없음)"}' for l, ok in found.items()))
-    win.write_project_to(out / 'project.cyproj')
-    render(it, out / 'review' / f'{_safe(it.label)}_after.png')
-    return done
 
 
 def main(a):
